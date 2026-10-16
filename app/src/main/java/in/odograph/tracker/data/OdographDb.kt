@@ -296,7 +296,7 @@ abstract class OdographDb : RoomDatabase() {
             }
         }
 
-        private const val NAME = "odograph.db"
+        const val NAME = "odograph.db"
 
         @Volatile
         private var instance: OdographDb? = null

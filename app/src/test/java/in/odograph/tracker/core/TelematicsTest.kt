@@ -1,5 +1,9 @@
 package `in`.odograph.tracker.core
 
+import io.windsor.telematics.LoginRejectedException
+import io.windsor.telematics.OtpRequiredException
+import io.windsor.telematics.SessionExpiredException
+import io.windsor.telematics.TelematicsException
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.within
 import org.junit.Test
@@ -260,5 +264,98 @@ class TelematicsTest {
         val junk = listOf(0.0 to 37.7, 73.0 to 0.0, 73.0 to 900.0)
 
         assertThat(Telematics.impliedPackKwh(good + junk)!!).isCloseTo(51.64, within(0.05))
+    }
+
+    // ---------------------------------------------------------------- session rejection
+
+    /**
+     * Signing in on the iSMART phone app ends the box's session. Read as a passing outage, the box
+     * kept the dead token, saved it, and seeded it on every boot after: no battery data from
+     * 14 Oct 2026 until someone noticed.
+     */
+    @Test
+    fun `being signed in on another device ends the session`() {
+        val e = SessionExpiredException("Your account is login on other device.", 15016)
+
+        assertThat(Telematics.isSessionRejection(e)).isTrue()
+    }
+
+    @Test
+    fun `a refused token or a refused sign-in ends the session`() {
+        listOf(
+            TelematicsException("TAP session is invalid"),
+            TelematicsException("Gateway /vehicle/userVinList failed: HTTP 401"),
+            TelematicsException("Status failed: HTTP 403"),
+            LoginRejectedException("MG India login rejected: bad password"),
+            OtpRequiredException("MG India wants a verification code"),
+        ).forEach { e ->
+            assertThat(Telematics.isSessionRejection(e)).`as`(e.message).isTrue()
+        }
+    }
+
+    /**
+     * Throwing a valid token away on every timeout is what made MG start demanding a verification
+     * code the box cannot answer, so an outage must leave the session alone.
+     */
+    // ---------------------------------------------------------------- what a failure means next
+
+    @Test
+    fun `a dropped session is signed into once more`() {
+        listOf(
+            SessionExpiredException("Your account is login on other device.", 15016),
+            TelematicsException("TAP session is invalid"),
+            TelematicsException("Status failed: HTTP 401"),
+        ).forEach { e ->
+            assertThat(Telematics.failureAction(e)).`as`(e.message)
+                .isEqualTo(Telematics.FailureAction.SIGN_IN_AGAIN)
+        }
+    }
+
+    /**
+     * A refused password stays refused. Trying it again every poll is a stream of failed logins,
+     * the quickest way to get the account locked, so the poller waits for new credentials.
+     */
+    @Test
+    fun `refused credentials stop the poller until they change`() {
+        val e = LoginRejectedException("MG India login rejected: bad password")
+
+        assertThat(Telematics.failureAction(e))
+            .isEqualTo(Telematics.FailureAction.STOP_UNTIL_NEW_CREDENTIALS)
+    }
+
+    /**
+     * A fresh sign-in under a challenge texts a new code and voids the one on its way, so a
+     * challenge waits for the driver. A typed code that is refused asks again rather than giving up.
+     */
+    @Test
+    fun `a code challenge waits for the driver, and a refused code asks again`() {
+        assertThat(Telematics.failureAction(OtpRequiredException("MG wants a code")))
+            .isEqualTo(Telematics.FailureAction.ASK_FOR_CODE)
+        assertThat(Telematics.failureAction(LoginRejectedException("wrong code"), afterTypedCode = true))
+            .isEqualTo(Telematics.FailureAction.ASK_FOR_CODE)
+    }
+
+    @Test
+    fun `an outage is retried later, after the backoff`() {
+        listOf(
+            java.net.SocketTimeoutException("timeout"),
+            TelematicsException("Gateway /vehicle/userVinList failed: HTTP 502"),
+            TelematicsException("Gateway /vehicle/userVinList refused a fresh session (code 7)"),
+        ).forEach { e ->
+            assertThat(Telematics.failureAction(e)).`as`(e.message)
+                .isEqualTo(Telematics.FailureAction.RETRY_LATER)
+        }
+    }
+
+    @Test
+    fun `an outage keeps the session`() {
+        listOf(
+            java.net.SocketTimeoutException("timeout"),
+            java.net.UnknownHostException("iov-gateway.mgindia.co.in"),
+            TelematicsException("Gateway /vehicle/userVinList failed: HTTP 502"),
+            TelematicsException("Vehicle status was not ready after polling"),
+        ).forEach { e ->
+            assertThat(Telematics.isSessionRejection(e)).`as`(e.message).isFalse()
+        }
     }
 }

@@ -1,6 +1,9 @@
 package `in`.odograph.tracker.core
 
 import io.windsor.telematics.ChargeStatus
+import io.windsor.telematics.LoginRejectedException
+import io.windsor.telematics.OtpRequiredException
+import io.windsor.telematics.SessionExpiredException
 import io.windsor.telematics.Status
 
 /**
@@ -110,5 +113,55 @@ object Telematics {
         val sorted = packs.sorted()
         val mid = sorted.size / 2
         return if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) / 2.0
+    }
+
+    /**
+     * Whether a poll failure means the saved session is no longer any good, as against a passing
+     * outage that the next poll will ride out.
+     *
+     * The telematics library surfaces a refused token in the message — an invalid TAP session, or
+     * an HTTP 401/403 — and as two explicit types: [LoginRejectedException] from the sign-in path,
+     * and [SessionExpiredException] when the account has been signed in on another device (MG keeps
+     * one session per account, so opening the iSMART phone app ends the box's). Everything else
+     * (connect/read timeouts, DNS, 5xx) is transport, and the token is still perfectly valid;
+     * forgetting it over those is what drove the repeated-login loop that MG answers with an OTP
+     * challenge.
+     */
+    fun isSessionRejection(e: Throwable): Boolean {
+        if (e is LoginRejectedException || e is SessionExpiredException) return true
+        val m = (e.message ?: "") + " | " + (e.cause?.message ?: "")
+        return "session is invalid" in m || "HTTP 401" in m || "HTTP 403" in m
+    }
+
+    /** What the poller does after a failed round. */
+    enum class FailureAction {
+        /** A passing outage: keep the session and try again once the backoff has passed. */
+        RETRY_LATER,
+
+        /** The server dropped the session: forget it and sign in once, now. */
+        SIGN_IN_AGAIN,
+
+        /**
+         * MG wants the code it texted. Signing in again without it texts a new code and voids the
+         * one on its way, so nothing more goes out until the driver types it.
+         */
+        ASK_FOR_CODE,
+
+        /** MG refused the credentials themselves. The same ones cannot succeed; wait for new ones. */
+        STOP_UNTIL_NEW_CREDENTIALS
+    }
+
+    /**
+     * What a failure means for the next round. Sign-in refusals come first: [isSessionRejection]
+     * counts them as a dead session too, but signing in again with credentials MG has just refused
+     * is a stream of failed logins — the quickest way to a locked account. A refusal straight after
+     * the driver typed a code is a mistyped code, not a wrong password, so it asks again.
+     */
+    fun failureAction(e: Throwable, afterTypedCode: Boolean = false): FailureAction = when {
+        e is OtpRequiredException -> FailureAction.ASK_FOR_CODE
+        e is LoginRejectedException ->
+            if (afterTypedCode) FailureAction.ASK_FOR_CODE else FailureAction.STOP_UNTIL_NEW_CREDENTIALS
+        isSessionRejection(e) -> FailureAction.SIGN_IN_AGAIN
+        else -> FailureAction.RETRY_LATER
     }
 }

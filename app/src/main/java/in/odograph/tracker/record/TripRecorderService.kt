@@ -209,13 +209,28 @@ class TripRecorderService : Service() {
         private const val ACCURACY_LIMIT_M = 25f
         private const val SPEED_ACCURACY_LIMIT_M = 15f
         /**
-         * Cadence while the MG screen is being looked at. Being on-screen is one of the three
-         * things that may warrant a call — see [telematicsLoop] for the guard.
+         * Cadence while the driving screen is up, which is the whole drive. It was the 30 s floor:
+         * about 700 requests an hour, most answered with the same whole-percent charge level, which
+         * moves once per ~3.7 km on this pack. Two minutes still lands a reading every ~2 km at
+         * city speed, inside the 3 km stretches the trip detail bins consumption into.
          */
-        private const val TELEMATICS_POLL_MS = 30_000L
+        private const val TELEMATICS_POLL_MS = 2 * 60_000L
+
+        /** Each driving interval is drawn from [TELEMATICS_POLL_MS] ± this, so calls keep no fixed beat. */
+        private const val TELEMATICS_POLL_JITTER_MS = 30_000L
 
         /** Freshness floor when the MG screen is not visible: even idle, at most one call per 5 min. */
         private const val TELEMATICS_HEARTBEAT_MS = 5 * 60_000L
+
+        /** The heartbeat's spread, as [TELEMATICS_POLL_JITTER_MS] is the driving cadence's. */
+        private const val TELEMATICS_HEARTBEAT_JITTER_MS = 60_000L
+
+        /**
+         * The longest a run of failures stretches the wait between calls. Fifteen minutes still
+         * notices a recovered link within a short drive, without a dead account being asked
+         * hundreds of times a day.
+         */
+        private const val TELEMATICS_BACKOFF_CAP_MS = 15 * 60_000L
 
         /**
          * Hard floor between any two MG server calls. Every trigger — explicit refresh, screen
@@ -680,6 +695,27 @@ class TripRecorderService : Service() {
         // own first call for months — it connected only when somebody opened the MG screen.
         var lastCallElapsed: Long? = null
         var lastAttemptElapsed: Long? = null
+        // Rounds in a row that failed; each one doubles the wait before the next.
+        var consecutiveFailures = 0
+        // Credentials MG refused during this run. Held in memory only, so the next drive (a fresh
+        // process) earns them one more try, and new credentials earn one at once.
+        var refusedCreds: List<String>? = null
+        // Drawn afresh after every call, so the calls do not land on a fixed beat.
+        var drivingIntervalMs = TELEMATICS_POLL_MS
+        var heartbeatMs = TELEMATICS_HEARTBEAT_MS
+
+        // What a failed round means for the next one, wherever in the round it failed.
+        fun noteFailure(e: Throwable, afterTypedCode: Boolean = false) {
+            consecutiveFailures++
+            when (Telematics.failureAction(e, afterTypedCode)) {
+                Telematics.FailureAction.STOP_UNTIL_NEW_CREDENTIALS -> {
+                    refusedCreds = creds
+                    Diagnostics.crumb("telematics: MG refused these credentials; waiting for new ones")
+                }
+                Telematics.FailureAction.ASK_FOR_CODE -> raiseOtpPrompt(e)
+                else -> Unit
+            }
+        }
 
         while (true) {
             delay(TELEMATICS_WAKE_MS)
@@ -693,8 +729,13 @@ class TripRecorderService : Service() {
                 sinceLastAttemptMs = lastAttemptElapsed?.let { nowElapsed - it },
                 screenVisible = telematicsVisible.value,
                 refreshRequested = telematicsRefresh.value,
-                heartbeatMs = TELEMATICS_HEARTBEAT_MS,
-                minIntervalMs = TELEMATICS_MIN_INTERVAL_MS
+                heartbeatMs = heartbeatMs,
+                minIntervalMs = TELEMATICS_MIN_INTERVAL_MS,
+                visibleIntervalMs = drivingIntervalMs,
+                // A code the driver has just typed goes straight out; waiting would let it expire.
+                backoffMs = if (telematicsOtpSubmit.value != null) 0L else TelematicsSchedule.backoffMs(
+                    consecutiveFailures, TELEMATICS_MIN_INTERVAL_MS, TELEMATICS_BACKOFF_CAP_MS
+                )
             )
             if (!shouldAttempt) continue
 
@@ -710,6 +751,14 @@ class TripRecorderService : Service() {
                 // Deliberately off is not an outage; drop any reminder so it cannot nag on.
                 clearMgLostNotification()
                 noNetworkSinceElapsed = null
+                continue
+            }
+            val want = listOf(phone, password, settings.telematicsVin, settings.telematicsApi)
+            // Nothing to gain from asking again: MG refused these exact credentials this run, or it
+            // is waiting on a code the driver has not typed yet. Local, so no floor is stamped.
+            val waitingOnCode = _state.value.pendingOtp != null && telematicsOtpSubmit.value == null
+            if (want == refusedCreds || waitingOnCode) {
+                _state.update { it.copy(telematicsConnected = false) }
                 continue
             }
             // No point calling a car server on a dead link, and it would cost us the account:
@@ -731,7 +780,6 @@ class TripRecorderService : Service() {
             // outage past this point cannot spin the loop against MG's servers once a second.
             lastAttemptElapsed = nowElapsed
             telematicsRefresh.value = false
-            val want = listOf(phone, password, settings.telematicsVin, settings.telematicsApi)
             if (client == null || creds != want) {
                 val framesDir = RawFrames.directory(this)
                 // Seed the saved session, so a box that restarts every drive does not sign in
@@ -751,11 +799,20 @@ class TripRecorderService : Service() {
                     },
                 )
                 creds = want
-                if (settings.telematicsSession == null) signInTelematics(client!!, settings)
             }
-            // A code the driver just typed, whatever else is going on: complete the sign-in with it.
-            if (telematicsOtpSubmit.value != null) signInTelematics(client!!, settings)
-            val c = client
+            val c = client!!
+            // Sign in when there is no session to try, or a code the driver just typed is waiting
+            // to complete one. A failed sign-in ends the round: the status call would only sign in
+            // again inside itself and be refused the same way.
+            if (settings.telematicsSession == null || telematicsOtpSubmit.value != null) {
+                val typedCode = telematicsOtpSubmit.value != null
+                val failed = signInTelematics(c, settings)
+                if (failed != null) {
+                    noteFailure(failed, afterTypedCode = typedCode)
+                    lastCallElapsed = SystemClock.elapsedRealtime()
+                    continue
+                }
+            }
 
             runCatching {
                 val status = c.status(includeCharge = true)
@@ -960,52 +1017,47 @@ class TripRecorderService : Service() {
                         }
                     }
                     .onFailure { Diagnostics.crumb("energy sweep failed: $it") }
+
+                // The library renews an expired token by itself. Keep what it renewed, or every
+                // later start seeds the dead one and signs in afresh — once per drive, which is
+                // exactly the repeated sign-in a verification-code challenge is built to trip.
+                c.session()?.takeIf { it != settings.telematicsSession }?.let {
+                    settings.telematicsSession = it
+                    Diagnostics.crumb("telematics: saved a renewed sign-in")
+                }
+                consecutiveFailures = 0
             }.onFailure { e ->
                 Diagnostics.crumb("telematics poll failed: $e")
                 _state.update { it.copy(telematicsConnected = false) }
+                noteFailure(e)
                 // Re-authenticate only when the server actually refused the token. Clearing a valid
                 // session on any failure — which is what this did — threw the token away on every
                 // timeout or 5xx and signed in afresh, and it is repeated logins that make MG start
                 // demanding a verification code a headless box cannot answer. A passing outage keeps
-                // the session and simply retries on the next poll.
-                if (isSessionRejection(e)) {
+                // the session and simply retries after the backoff.
+                if (Telematics.failureAction(e) == Telematics.FailureAction.SIGN_IN_AGAIN) {
                     Diagnostics.crumb("telematics: session rejected, signing in afresh")
-                    c?.clearSession()
+                    c.clearSession()
                     settings.telematicsSession = null
-                    c?.let { signInTelematics(it, settings) }
+                    val failed = signInTelematics(c, settings)
+                    // Signed back in: fetch at the floor rather than a whole driving interval later.
+                    if (failed == null) telematicsRefresh.value = true else noteFailure(failed)
                 }
             }
             lastCallElapsed = SystemClock.elapsedRealtime()
+            drivingIntervalMs = TelematicsSchedule.jittered(TELEMATICS_POLL_MS, TELEMATICS_POLL_JITTER_MS, kotlin.random.Random)
+            heartbeatMs = TelematicsSchedule.jittered(TELEMATICS_HEARTBEAT_MS, TELEMATICS_HEARTBEAT_JITTER_MS, kotlin.random.Random)
         }
     }
 
     /**
-     * Whether a poll failure means the saved session is no longer any good, as against a passing
-     * outage that the next poll will ride out.
-     *
-     * The telematics library surfaces a refused token only in the message — an invalid TAP session,
-     * or an HTTP 401/403 — plus the explicit [io.windsor.telematics.LoginRejectedException] the
-     * sign-in path throws. Everything else (connect/read timeouts, DNS, 5xx) is transport, and the
-     * token is still perfectly valid; forgetting it over those is what drove the repeated-login loop
-     * that MG answers with an OTP challenge.
-     */
-    private fun isSessionRejection(e: Throwable): Boolean {
-        if (e is io.windsor.telematics.LoginRejectedException) return true
-        val m = (e.message ?: "") + " | " + (e.cause?.message ?: "")
-        return "session is invalid" in m || "HTTP 401" in m || "HTTP 403" in m
-    }
-
-    /**
-     * Signs the box in, using a verification code if the driver has just supplied one, and keeps
-     * the outcome where the rest of the loop can see it.
+     * Signs the box in, using a verification code if the driver has just supplied one.
      *
      * On success the session is persisted, so the next restart skips signing in, and any
-     * verification prompt is cleared. On an [io.windsor.telematics.OtpRequiredException] the prompt
-     * is raised for the driving screen to show — this is the moment MG has started asking for a
-     * code, and a headless box cannot answer it on its own. Any other failure is an ordinary
-     * outage and left to the reminder.
+     * verification prompt is cleared. Returns what went wrong, or null once signed in; the caller
+     * decides what a refusal means for the next round (see [Telematics.failureAction]).
      */
-    private suspend fun signInTelematics(link: VehicleLink, settings: Settings) {
+    private suspend fun signInTelematics(link: VehicleLink, settings: Settings): Throwable? {
         val submitted = telematicsOtpSubmit.value
         val outcome = runCatching {
             if (submitted != null) link.loginWithOtp(submitted) else link.login()
@@ -1017,19 +1069,23 @@ class TripRecorderService : Service() {
             Diagnostics.crumb("telematics: signed in" + if (submitted != null) " with a code" else "")
         }.onFailure { e ->
             _state.update { it.copy(telematicsConnected = false) }
-            if (e is io.windsor.telematics.OtpRequiredException) {
-                Diagnostics.crumb("telematics: MG asked for a verification code")
-                _state.update {
-                    it.copy(
-                        pendingOtp = OtpPrompt(
-                            e.message ?: "MG wants the verification code it texted to your phone."
-                        )
-                    )
-                }
-            } else {
-                Diagnostics.crumb("telematics sign-in failed: $e")
-            }
+            Diagnostics.crumb("telematics sign-in failed: $e")
         }
+        return outcome.exceptionOrNull()
+    }
+
+    /**
+     * Puts the verification prompt on the driving screen — the moment MG has started asking for
+     * a code, which a headless box cannot answer on its own. A refused code asks for the next one.
+     */
+    private fun raiseOtpPrompt(e: Throwable) {
+        Diagnostics.crumb("telematics: MG asked for a verification code")
+        val text = if (e is io.windsor.telematics.OtpRequiredException) {
+            e.message ?: "MG wants the verification code it texted to your phone."
+        } else {
+            "MG did not accept that code. Enter the one it texted to your phone."
+        }
+        _state.update { it.copy(pendingOtp = OtpPrompt(text)) }
     }
 
     /**
