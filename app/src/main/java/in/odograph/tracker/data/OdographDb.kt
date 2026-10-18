@@ -329,10 +329,32 @@ abstract class OdographDb : RoomDatabase() {
          * writes. TRUNCATE folds the WAL into the main file so the copy is a single .db.
          */
         fun snapshotTo(ctx: Context, target: File) {
+            // VACUUM INTO writes the whole database, write-ahead log included, from one read
+            // transaction, so the copy is complete and cannot be torn by a write landing halfway
+            // through. Copying the file instead left behind every row SQLite had not yet moved out
+            // of its log: the backup of 18 Oct 2026 stopped at 10:28 while the box held drives
+            // and a whole charge after it. SQLite before 3.27 has no VACUUM INTO, and falls back.
+            target.delete()
+            val vacuumed = runCatching {
+                get(ctx).openHelper.writableDatabase.execSQL("VACUUM INTO ?", arrayOf(target.absolutePath))
+            }.isSuccess
+            if (!vacuumed) checkpointAndCopy(ctx, target)
+        }
+
+        /**
+         * Moves the log into the main file, then copies the file.
+         *
+         * A PRAGMA sent through query() runs only when its cursor is read. This was closed unread,
+         * so the checkpoint never ran at all. A checkpoint that reports itself busy has left rows
+         * behind, and is refused rather than turned into a backup that silently lacks them.
+         */
+        fun checkpointAndCopy(ctx: Context, target: File) {
             val db = get(ctx).openHelper.writableDatabase
-            db.query("PRAGMA wal_checkpoint(TRUNCATE)").close()
-            val src = ctx.getDatabasePath(NAME)
-            src.copyTo(target, overwrite = true)
+            val busy = db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { c ->
+                c.moveToFirst() && c.getInt(0) != 0
+            }
+            check(!busy) { "the database was busy mid-backup; try again" }
+            ctx.getDatabasePath(NAME).copyTo(target, overwrite = true)
         }
 
         /**

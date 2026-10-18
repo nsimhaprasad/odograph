@@ -199,4 +199,21 @@ class EnergySweepTest {
 
         assertThat(result).isEqualTo(EnergySweep.Result(0, 0, 0))
     }
+
+    /**
+     * An estimated drive stays on the candidate list, so a batch taken newest first only ever
+     * reached the same fifty. On the box that left 46 older drives with no figure of any kind,
+     * the first fortnight's long runs among them. Drives with nothing at all go first.
+     */
+    @Test
+    fun `drives with no figure at all are reached even behind a full batch of estimated ones`() {
+        repeat(3) { measuredDrive(1_000_000L + it * 3_600_000L, km = 25.0, kwh = 4.0) }
+        val old = unlinkedDrive(20_000_000L, km = 150.0)
+        val newer = (1..EnergySweep.BATCH).map { unlinkedDrive(30_000_000L + it * 3_600_000L, km = 10.0) }
+        newer.forEach { dao.setEstimatedEnergy(it, 1.6, null) }
+
+        EnergySweep.run(dao, zone)
+
+        assertThat(dao.tripById(old)!!.estimatedEnergyKwh).isNotNull()
+    }
 }

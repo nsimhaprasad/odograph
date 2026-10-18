@@ -254,7 +254,14 @@ class TripRecorderService : Service() {
          * Bumped when a new correction is added, which reruns the pass over drives an earlier
          * revision already visited.
          */
-        private const val REPAIR_REVISION = 8
+        private const val REPAIR_REVISION = 9
+
+        /**
+         * The revision the track repairs reached: top speeds, stitched fragments, impossible
+         * energies, stale starts, double-booked fills, thinned tracks. Everything past it is the
+         * history audit's, gated on its own so those never run twice.
+         */
+        private const val TRACK_REPAIR_REVISION = 8
 
         /** A single drive can never really run this long; past it the start is a clock-skew artefact. */
         private const val MAX_OPEN_TRIP_MS = 48 * 3_600_000L
@@ -602,7 +609,7 @@ class TripRecorderService : Service() {
                 // honest figure can be worked out again. Guarded by a revision so a later correction
                 // can run over the same drives without a second flag, and so this does not walk the
                 // whole history on every boot.
-                if (settings.repairRevision < REPAIR_REVISION) {
+                if (settings.repairRevision < TRACK_REPAIR_REVISION) {
                     val outcome = runCatching { TripRepair.repairMaxSpeeds(dao) }.getOrNull()
                     // Putting back together the drives a restarting recorder tore apart rides the
                     // same revision: both are one-off corrections of history, and neither should walk
@@ -621,7 +628,7 @@ class TripRecorderService : Service() {
                     // from the full tracks when the drives closed; only the rows go.
                     val thinned = runCatching { TripRepair.thinAllTracks(dao) }.getOrNull()
                     if (outcome != null && stitched != null && cleared != null && reanchored != null && deduped != null && thinned != null) {
-                        settings.repairRevision = REPAIR_REVISION
+                        settings.repairRevision = TRACK_REPAIR_REVISION
                         Diagnostics.crumb(
                             "repair: thinned ${thinned.drives} tracks by ${thinned.pointsRemoved} points; " +
                             "repair: removed ${deduped.removed} duplicate reconstructed fills; " +
@@ -635,6 +642,36 @@ class TripRecorderService : Service() {
                                 "; stitched ${stitched.fragmentsAbsorbed} fragments back into " +
                                 "${stitched.drivesRecovered} drives, recovering " +
                                 "%.1f km".format(stitched.metresRecovered / 1000.0)
+                        )
+                    }
+                }
+                // A separate gate from the track repairs above, so a box that has run those does
+                // not run them again: they rebuild figures from the stored track, which they then
+                // thin, and over the thinned track a re-run lowered ten drives' top speeds.
+                if (settings.repairRevision in TRACK_REPAIR_REVISION until REPAIR_REVISION) {
+                    // What the 18 Oct 2026 audit of the box's own database found: "0 km" drives
+                    // the boot clock invented, fills the box woke into booked from where it woke,
+                    // and drives recorded on through the night. Then every drive is priced again,
+                    // last, from the fills as they now stand.
+                    val phantoms = runCatching { TripRepair.removeBootClockPhantoms(dao) }.getOrNull()
+                    val fills = runCatching {
+                        TripRepair.restoreFillStarts(
+                            dao, settings.batteryCapacityKwh, settings.homeRateInr, settings.outsideRateInr
+                        )
+                    }.getOrNull()
+                    val dwells = runCatching {
+                        TripRepair.trimOvernightDwells(dao, settings.batteryCapacityKwh)
+                    }.getOrNull()
+                    val remeasured = runCatching {
+                        TripRepair.remeasureChargerEndedDrives(dao, settings.batteryCapacityKwh)
+                    }.getOrNull()
+                    val rebilled = runCatching { TripRecovery.rebillDrives(dao) }.getOrNull()
+                    if (phantoms != null && fills != null && dwells != null && remeasured != null && rebilled != null) {
+                        settings.repairRevision = REPAIR_REVISION
+                        Diagnostics.crumb(
+                            "repair: removed $phantoms boot-clock phantoms; re-anchored $fills fills; " +
+                                "trimmed $dwells overnight dwells; re-measured $remeasured charger-ended drives; " +
+                                "re-priced $rebilled drives"
                         )
                     }
                 }

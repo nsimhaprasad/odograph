@@ -46,6 +46,7 @@ import `in`.odograph.tracker.data.OdographDb
 import `in`.odograph.tracker.data.PlaceEntity
 import `in`.odograph.tracker.record.LiveChargeSource
 import `in`.odograph.tracker.record.TripRecorderService
+import `in`.odograph.tracker.record.TripRecovery
 import `in`.odograph.tracker.ui.theme.Palette
 import `in`.odograph.tracker.ui.theme.Settings
 import kotlinx.coroutines.Dispatchers
@@ -138,6 +139,8 @@ fun saveChargeCost(
     val event = dao.chargeEvent(sessionId) ?: return null
     val cost = BatteryMath.sessionCostInr(event.energyKwh, deliveredKwh ?: event.deliveredKwh, rateInr, billInr, gstRatePct)
     dao.setChargeCost(sessionId, rateInr, billInr, gstRatePct, cost)
+    // The drives this fill paid for were priced from the default rate it carried until now.
+    TripRecovery.rebillDrives(dao, fromMs = event.startTime)
     return cost
 }
 
@@ -181,6 +184,8 @@ fun saveChargeEdit(
     // without a round-trip through the Places screen.
     val ev = dao.chargeEvent(sessionId)
     ev?.placeId?.let { pid -> placeLabel?.let { dao.setPlaceLabel(pid, it.trim().ifBlank { null }) } }
+    // The drives this fill paid for were priced from what it said before the edit.
+    ev?.let { TripRecovery.rebillDrives(dao, fromMs = it.startTime) }
 }
 
 /**

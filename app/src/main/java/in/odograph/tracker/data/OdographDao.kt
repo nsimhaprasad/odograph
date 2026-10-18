@@ -326,6 +326,18 @@ interface OdographDao {
     fun lastSocBefore(before: Long): BatteryEntity?
 
     /**
+     * The last charge level read while the car was not charging, before [before].
+     *
+     * Where a fill began, when the box only woke into it: the frames of the fill itself are
+     * charging frames, so they cannot be mistaken for the level the plug went in at.
+     */
+    @Query(
+        """SELECT * FROM battery WHERE socPercent IS NOT NULL AND (charging IS NULL OR charging = 0)
+           AND t < :before ORDER BY t DESC LIMIT 1"""
+    )
+    fun lastRestingSocBefore(before: Long): BatteryEntity?
+
+    /**
      * Every frame in a window, whatever trip it was filed under, oldest first.
      *
      * A charge's frames land under the drive that just arrived until the car has stood long
@@ -770,16 +782,20 @@ interface OdographDao {
     fun counterAtOrAfter(atMs: Long): CounterReading?
 
     /**
-     * Finished drives with no measured energy, newest first — the ones worth revisiting.
+     * Finished drives with no measured energy — the ones worth revisiting.
      *
      * A drive is only listed while it has nothing measured. Once a backfill succeeds it writes
      * [TripEntity.energyKwh] and drops out of this list for good, so the sweep does not keep
      * reworking the same drives every time the box wakes up.
+     *
+     * Drives with no estimate either come first, then newest first. An estimated drive stays on
+     * this list, so ordering by date alone handed every sweep the same newest fifty and the older
+     * drives behind them never got a figure of any kind.
      */
     @Query(
         """SELECT * FROM trips
            WHERE endedAt IS NOT NULL AND energyKwh IS NULL AND distanceM > 0
-           ORDER BY startedAt DESC LIMIT :limit"""
+           ORDER BY (estimatedEnergyKwh IS NOT NULL), startedAt DESC LIMIT :limit"""
     )
     fun tripsMissingEnergy(limit: Int = 50): List<TripEntity>
 
