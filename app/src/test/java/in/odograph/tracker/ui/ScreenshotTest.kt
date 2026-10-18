@@ -47,7 +47,7 @@ class ScreenshotTest {
 
     /**
      * Everything the drive screen can show, all at once: SOC, both range estimates, the odometer
-     * with drift, this ride's energy and cost, lifetime energy and a climb. The sparse fixture
+     * with drift, this ride's energy and cost, and a climb. The sparse fixture
      * above leaves all of these null, so it renders perhaps a third of the shipping screen —
      * a screenshot of it cannot show a crowding or overflow problem in the stat rows.
      */
@@ -59,7 +59,6 @@ class ScreenshotTest {
         batteryRangeAtFullKm = 331.0,
         batteryRangeKm = 208.0,
         mgBatteryRangeKm = 214.0,
-        batteryTotalKwh = 1_284.36,
         tripEnergyKwh = 2.87,
         tripCostInr = 23.40,
         elevGainM = 184.0,

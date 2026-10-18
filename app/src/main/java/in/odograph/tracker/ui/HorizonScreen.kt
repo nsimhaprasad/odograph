@@ -114,13 +114,6 @@ private const val HZ_MAX_KMH = 160f
 /** State of health is read in months, not drives, so its chip is drawn small and dim. */
 private const val HZ_SOH_LABEL = "BATTERY SOH"
 
-/**
- * Figures the dial faces carry that Horizon drops to make room for both range readings.
- *
- * Horizon folds the trip row into one chip strip, so it cannot show everything the dial faces do.
- * Top speed, the two lifetime totals and the climb are the least glanced at in motion, and cutting
- * them lets "KM THIS DRIVE" and "KM AT FULL" both stay on with a small state-of-health at the tail.
- */
 /** Nothing is dropped now — Horizon shows every figure the dial faces do; the cap wraps them. */
 private val HZ_DROP = emptySet<String>()
 

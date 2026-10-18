@@ -57,16 +57,13 @@ object ApiJson {
         // These were on the glass and nowhere else, which made the box impossible to diagnose
         // without somebody standing in front of it reading numbers aloud — and the numbers most
         // worth asking about were exactly the missing ones: what the car itself says the range is,
-        // against which ours is judged, and the two newer estimates that disagree with it on
-        // purpose.
+        // against which ours is judged, and the live estimate that disagrees with it on purpose.
         append(kv("mgBatteryRangeKm", numOrNull(state.mgBatteryRangeKm))).append(",")
-        append(kv("lifetimeRangeKm", numOrNull(state.lifetimeRangeKm))).append(",")
         append(kv("liveRangeKm", numOrNull(state.liveRangeKm))).append(",")
         append(kv("tripId", state.tripId.toString())).append(",")
         append(kv("maxSpeedKmh", num(state.maxSpeedMps * 3.6))).append(",")
         append(kv("overLimit", state.overLimit.toString())).append(",")
         append(kv("speedLimitKmh", state.speedLimitKmh.toString())).append(",")
-        append(kv("batteryTotalKwh", num(state.batteryTotalKwh))).append(",")
         append(kv("tripEnergyKwh", numOrNull(state.tripEnergyKwh))).append(",")
         append(kv("tripCostInr", numOrNull(state.tripCostInr))).append(",")
         append(kv("elevGainM", num(state.elevGainM))).append(",")

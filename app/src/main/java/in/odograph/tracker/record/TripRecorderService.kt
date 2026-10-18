@@ -90,15 +90,6 @@ class TripRecorderService : Service() {
         /** Range remaining that the car itself quotes, km. The MG telematics cross-check. */
         val mgBatteryRangeKm: Double? = null,
         /**
-         * Range remaining at this charge from what the car has cost across *every* drive, km.
-         *
-         * The rolling figure above answers "what will the next hour cost", which is the right
-         * default and is swayed by a fortnight of unusual weather. This answers "what does this
-         * car really do", which is the question people ask out loud, and it takes the whole
-         * history to answer honestly.
-         */
-        val lifetimeRangeKm: Double? = null,
-        /**
          * Range remaining at this charge from what the drive in progress is costing, km.
          *
          * Deliberately volatile. A driver looking at this has just changed something — joined a
@@ -106,8 +97,6 @@ class TripRecorderService : Service() {
          * not an average that hides it.
          */
         val liveRangeKm: Double? = null,
-        /** Lifetime energy the car has consumed over instrumented drives, kW·h. */
-        val batteryTotalKwh: Double = 0.0,
         /** Energy this drive has consumed so far, kW·h. Null until a usable SOC swing is known. */
         val tripEnergyKwh: Double? = null,
         /**
@@ -960,9 +949,7 @@ class TripRecorderService : Service() {
                             batteryRangeAtFullKm = readout.rangeAtFullKm,
                             batteryRangeKm = readout.smartRangeKm,
                             mgBatteryRangeKm = ch.rangeKm,
-                            lifetimeRangeKm = readout.lifetimeRangeKm,
                             liveRangeKm = readout.liveRangeKm,
-                            batteryTotalKwh = readout.totalKwh,
                             tripEnergyKwh = energy,
                             tripCostInr = readout.tripCostInr,
                             exteriorTempC = status.exteriorTemperature
@@ -985,7 +972,6 @@ class TripRecorderService : Service() {
                             batteryRangeAtFullKm = readout.rangeAtFullKm,
                             batteryRangeKm = readout.smartRangeKm,
                             mgBatteryRangeKm = ch.rangeKm,
-                            lifetimeRangeKm = readout.lifetimeRangeKm,
                             liveRangeKm = null,
                             exteriorTempC = status.exteriorTemperature
                         )

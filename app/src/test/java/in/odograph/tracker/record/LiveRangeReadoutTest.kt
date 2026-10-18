@@ -127,17 +127,6 @@ class LiveRangeReadoutTest {
         assertThat(r.tripCostInr!!).isCloseTo(16.0, within(0.01))
     }
 
-    @Test
-    fun `lifetime energy counts every instrumented drive`() {
-        closedDrive(1_000_000L, km = 25.0, kwh = 4.0)
-        closedDrive(5_000_000L, km = 25.0, kwh = 3.5)
-        val open = dao.startTrip(9_000_000L)
-
-        val r = readout(open, 1_000.0, energy = null)
-
-        assertThat(r.totalKwh).isCloseTo(7.5, within(0.01))
-    }
-
     // ------------------------------------------------- the prediction holds still
 
     /**

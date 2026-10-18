@@ -1,29 +1,20 @@
 package `in`.odograph.tracker.core
 
 /**
- * The two range questions a driver actually asks, answered from two different populations.
+ * The range question the rolling estimate cannot answer: at the rate I am going *now*, how far
+ * can I get.
  *
- * The drive screen has always shown one number, built from the last ten drives. That is the right
- * default — recent driving predicts the next hour better than last spring does — but it answers
- * neither of the questions people ask out loud, which are "what does this car really do" and "at
- * the rate I am going *now*, how far can I get".
+ * The drive screen's main number is built from the last ten drives. That is the right default —
+ * recent driving predicts the next hour better than last spring does — but it is meant to hold
+ * still, and a driver who has just joined a motorway wants to see the consequence. This answers
+ * from the drive in progress alone, and where it disagrees with the rolling figure is itself
+ * information — a live number far above it is a gentle hour, and far below it is a hint to ease
+ * off.
  *
- * Those want opposite things from the data. The first wants every drive ever recorded, because the
- * whole point is to stop being swayed by a fortnight of unusual weather. The second wants only the
- * drive in progress, because the whole point is to be swayed by exactly that. Neither replaces the
- * rolling figure; all three are shown, and where they disagree is itself information — a live
- * number far above the lifetime one is a gentle hour, and far below it is a hint to ease off.
+ * A "lifetime" figure used to sit alongside it and was retired: the app only sees the drives it
+ * recorded with a measured energy since tracking began, which is not the car's lifetime.
  */
 object RangeModel {
-
-    /**
-     * Drives needed before a lifetime figure means anything.
-     *
-     * Higher than the rolling window's floor, and deliberately: a "lifetime" number computed from
-     * three drives is not a lifetime number, it is a rolling one wearing a grander label, and the
-     * grander label is what makes it misleading.
-     */
-    const val MIN_LIFETIME_DRIVES = 10
 
     /**
      * Distance this drive must cover before it can speak about its own consumption, metres.
@@ -46,24 +37,6 @@ object RangeModel {
      * the quantisation is under a fifth and the figure is worth showing.
      */
     const val MIN_LIVE_ENERGY_KWH = 1.5
-
-    /**
-     * What the car has really cost across every drive it has recorded.
-     *
-     * The median rather than the mean, for the same reason the buckets use one: consumption has a
-     * long tail on one side and a floor on the other — a drive can cost far more than usual for a
-     * hundred reasons and can never cost much less than physics allows — so a mean is pulled up by
-     * precisely the drives that were unrepresentative. Over a whole history that tail is long.
-     */
-    fun lifetimeKwhPer100Km(drives: List<Pair<Double, Double?>>): Double? {
-        val per100 = drives.mapNotNull { (distanceM, energyKwh) ->
-            BatteryMath.kwhPer100Km(energyKwh, distanceM)
-        }
-        if (per100.size < MIN_LIFETIME_DRIVES) return null
-        val sorted = per100.sorted()
-        val mid = sorted.size / 2
-        return if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) / 2.0
-    }
 
     /**
      * What the drive in progress is costing, from its own energy and its own distance.

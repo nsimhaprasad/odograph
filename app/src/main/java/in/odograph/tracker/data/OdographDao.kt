@@ -149,7 +149,6 @@ interface OdographDao {
     @Query("DELETE FROM points WHERE id IN (:ids)")
     fun deletePointsByIds(ids: List<Long>)
 
-    /** Every instrumented trip's energy, newest first, for rolling efficiency. */
     /**
      * Recent instrumented drives, newest first, for the rolling efficiency figure.
      *
@@ -163,14 +162,6 @@ interface OdographDao {
            ORDER BY startedAt DESC LIMIT :limit"""
     )
     fun tripEnergies(limit: Int = RECENT_EFFICIENCY_TRIPS): List<TripEnergy>
-
-    /** Every instrumented drive. Only for the analyses that genuinely need the whole history. */
-    @Query("SELECT distanceM, energyKwh FROM trips WHERE endedAt IS NOT NULL AND energyKwh IS NOT NULL ORDER BY startedAt DESC")
-    fun allTripEnergies(): List<TripEnergy>
-
-    /** Sum of the (positive) energy every drive consumed, kW·h — the car's lifetime fuel bill. */
-    @Query("SELECT COALESCE(SUM(CASE WHEN energyKwh > 0 THEN energyKwh ELSE 0 END), 0) FROM trips")
-    fun totalEnergyKwh(): Double
 
     /** Sum of every known drive cost — a trip never billed (unknown rate) contributes nothing. */
     @Query("SELECT COALESCE(SUM(costInr), 0) FROM trips")

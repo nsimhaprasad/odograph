@@ -197,7 +197,6 @@ object MgFixtures {
         mgBatteryRangeKm = carRangeKm,
         odoDriftKm = odoDriftKm,
         odoKm = if (wide) 999_999.0 else ODO_KM,
-        batteryTotalKwh = if (wide) 99_999.9 else 1_284.36,
         tripEnergyKwh = if (Optional.ENERGY in present) (if (wide) 999.9 else 2.87) else null,
         tripCostInr = if (Optional.COST in present) (if (wide) 99_999.0 else 23.4) else null,
         batteryMileageKmPerKwh =
@@ -227,7 +226,7 @@ object MgFixtures {
     internal val driving = LiveState(
         hasFix = true, speedMps = 24.6f, distanceM = 18_432.0,
         elapsedS = 1_484, maxSpeedMps = 31.9f, movingS = 1_219, tripId = 1,
-        telematicsConnected = true, odoKm = ODO_KM, batteryTotalKwh = 1_284.36
+        telematicsConnected = true, odoKm = ODO_KM
     )
 
     /**
@@ -247,7 +246,7 @@ object MgFixtures {
         Scenario(
             "driving, no telematics configured",
             status(charge = null),
-            driving.copy(telematicsConnected = null, odoKm = null, batteryTotalKwh = 0.0)
+            driving.copy(telematicsConnected = null, odoKm = null)
         ),
         Scenario(
             "driving, healthy charge, box quotes its own range",
@@ -369,7 +368,7 @@ object MgFixtures {
                 maxSpeedMps = 55f, speedMps = 55f,
                 batterySocPercent = 99.9, batteryRangeKm = 999.0, mgBatteryRangeKm = 1_234.0,
                 batteryRangeAtFullKm = 1_234.0, batteryMileageKmPerKwh = 99.99,
-                batteryTotalKwh = 99_999.9, tripEnergyKwh = 999.9, tripCostInr = 99_999.0,
+                tripEnergyKwh = 999.9, tripCostInr = 99_999.0,
                 elevGainM = 9_999.0, elevLossM = 9_999.0, odoKm = 999_999.0,
                 odoDriftKm = 123.4, speedLimitKmh = 120
             )

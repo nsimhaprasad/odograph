@@ -136,7 +136,23 @@ class DriverStatsTest {
     @Test
     fun `a bare trip still reports the readings that always exist`() {
         val labels = secondaryStats(live).map { it.label }
-        assertThat(labels).containsExactly("KM/H MAX", "MOVING", "KWH LIFETIME")
+        assertThat(labels).containsExactly("KM/H MAX", "MOVING")
+    }
+
+    /**
+     * Both "lifetime" figures were retired. The app only sees the drives it has recorded, with a
+     * measured energy, since tracking began, so "486 KWH LIFETIME" on a car with 23,000 km on it
+     * read as an error. The remaining-range-at-the-lifetime-rate figure had the same blind spot.
+     */
+    @Test
+    fun `no lifetime figure is shown`() {
+        val labels = secondaryStats(
+            live.copy(
+                tripEnergyKwh = 31.7, batteryMileageKmPerKwh = 5.8, batteryRangeAtFullKm = 322.0,
+                liveRangeKm = 60.0, batterySocPercent = 20.0
+            )
+        ).map { it.label }
+        assertThat(labels.filter { "LIFETIME" in it }).isEmpty()
     }
 
     @Test
@@ -216,11 +232,12 @@ class DriverStatsTest {
 
     @Test
     fun `no viewport is asked to carry more stats than exist`() {
+        // Every optional reading at once, so this counts every stat that can appear.
         val most = secondaryStats(
             live.copy(
                 speedLimitKmh = 80, tripEnergyKwh = 2.87, tripCostInr = 23.4,
-                batteryMileageKmPerKwh = 6.42, batteryRangeAtFullKm = 331.0,
-                elevGainM = 184.0, elevLossM = 142.0
+                batteryMileageKmPerKwh = 6.42, batterySohPercent = 97.5, liveRangeKm = 208.0,
+                batteryRangeAtFullKm = 331.0, elevGainM = 184.0, elevLossM = 142.0
             )
         ).size
         viewports.forEach { (name, size) ->

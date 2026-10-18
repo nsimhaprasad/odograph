@@ -42,14 +42,10 @@ object LiveRangeReadout {
         val rangeAtFullKm: Double?,
         /** Remaining range at the current charge, from the app's own estimate. Null before enough drives. */
         val smartRangeKm: Double?,
-        /** Remaining range at the lifetime average. */
-        val lifetimeRangeKm: Double?,
         /** Remaining range at this drive's own rate. Volatile on purpose. */
         val liveRangeKm: Double?,
         /** What this drive's energy has cost, billed as the closing trip will be. */
-        val tripCostInr: Double?,
-        /** Lifetime energy across every instrumented drive, kW·h. */
-        val totalKwh: Double
+        val tripCostInr: Double?
     )
 
     /**
@@ -99,21 +95,16 @@ object LiveRangeReadout {
             TripRecovery.driveCost(dao, energy, dao.tripById(tripId)?.startedAt ?: 0L)
         } else null
 
-        // The same charge read two other ways: across every drive ever recorded, and across the
-        // one happening right now. See RangeModel for why those want opposite things.
-        val lifetimeEff = RangeModel.lifetimeKwhPer100Km(
-            dao.allTripEnergies().map { it.distanceM to it.energyKwh }
-        )
+        // The same charge read at the rate of the drive happening right now. See RangeModel for
+        // why that one is allowed to move when the prediction above is not.
         val liveEffNow = RangeModel.liveKwhPer100Km(energy, distanceM)
 
         return Readout(
             kmPerKwh = kmPerKwh,
             rangeAtFullKm = rangeAtFull,
             smartRangeKm = smartRange,
-            lifetimeRangeKm = RangeModel.remainingKm(capacityKwh, soc, lifetimeEff),
             liveRangeKm = RangeModel.remainingKm(capacityKwh, soc, liveEffNow),
-            tripCostInr = tripCost,
-            totalKwh = dao.totalEnergyKwh()
+            tripCostInr = tripCost
         )
     }
 }

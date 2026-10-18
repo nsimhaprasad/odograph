@@ -70,8 +70,11 @@ fun rangeReadout(smartKm: Double?, carKm: Double?): RangeReadout? {
  *
  * Order is the whole point: a viewport that can only carry four of these should carry the four
  * that matter in motion, not the four that happen to be non-null first. The speed limit leads
- * because it is the only entry that bears on how the car is being driven right now; lifetime
- * energy trails because it never changes within a drive.
+ * because it is the only entry that bears on how the car is being driven right now.
+ *
+ * Nothing "lifetime" is here. The app only knows the drives it has recorded with a measured
+ * energy, since tracking began, so a lifetime total on a car with years on the clock read as an
+ * error rather than a fact.
  */
 fun secondaryStats(live: TripRecorderService.LiveState): List<DriverStat> = buildList {
     if (live.speedLimitKmh > 0) add(DriverStat("${live.speedLimitKmh}", "KM/H LIMIT"))
@@ -96,16 +99,13 @@ fun secondaryStats(live: TripRecorderService.LiveState): List<DriverStat> = buil
     // State of health, high in the order so the cap never drops it — a driver checks it rarely
     // but wants it there when they look. Precise to a decimal; changes over months not minutes.
     live.batterySohPercent?.let { add(DriverStat("%.1f%%".format(it), "BATTERY SOH")) }
-    // The same charge read two other ways. They sit next to each other on purpose: where they
-    // disagree is the information — a live figure well above the lifetime one is a gentle hour,
-    // well below it is a hint to ease off — and neither means much without the other for scale.
+    // The charge read at this drive's own rate. Its scale is the main range figure above it: a
+    // live number well above that is a gentle hour, well below it is a hint to ease off.
     live.liveRangeKm?.let { add(DriverStat("%.0f".format(it), "KM THIS DRIVE")) }
-    live.lifetimeRangeKm?.let { add(DriverStat("%.0f".format(it), "KM LIFETIME")) }
     live.batteryRangeAtFullKm?.let { add(DriverStat("%.0f".format(it), "KM AT FULL")) }
     if (live.elevGainM > 0 || live.elevLossM > 0) {
         add(DriverStat("↑%.0f ↓%.0f".format(live.elevGainM, live.elevLossM), "CLIMB M"))
     }
-    add(DriverStat("%.0f".format(live.batteryTotalKwh), "KWH LIFETIME"))
 }
 
 /** Roughly what one reference stat advances horizontally, in multiples of its own type size. */
