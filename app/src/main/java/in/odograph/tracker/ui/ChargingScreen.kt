@@ -38,14 +38,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import `in`.odograph.tracker.core.BatteryMath
 import `in`.odograph.tracker.core.BatteryMath.ChargeKind
+import `in`.odograph.tracker.core.LiveCharge
 import `in`.odograph.tracker.data.ChargeEventEntity
 import `in`.odograph.tracker.data.ChargePlaceStatsRow
 import `in`.odograph.tracker.data.OdographDao
 import `in`.odograph.tracker.data.OdographDb
 import `in`.odograph.tracker.data.PlaceEntity
+import `in`.odograph.tracker.record.LiveChargeSource
+import `in`.odograph.tracker.record.TripRecorderService
 import `in`.odograph.tracker.ui.theme.Palette
 import `in`.odograph.tracker.ui.theme.Settings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -460,6 +464,12 @@ fun chargeStats(events: List<ChargeEventEntity>): ChargeStats {
  * energy each kind delivered, what it cost, and the average price per kind. Closed sessions are
  * tappable to enter or correct the real bill and wall-meter kWh.
  */
+/**
+ * How often the live charge panel re-reads the disk. Well inside the two-minute poll, so a new
+ * frame is on screen within seconds of landing, and a local query this small costs nothing.
+ */
+private const val LIVE_CHARGE_REFRESH_MS = 15_000L
+
 @Composable
 fun ChargingScreen(palette: Palette) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -471,6 +481,48 @@ fun ChargingScreen(palette: Palette) {
     var editingPlaceLabel by remember { mutableStateOf<String?>(null) }
     var placeStats by remember { mutableStateOf<List<ChargePlaceStatsRow>>(emptyList()) }
     var failure by remember { mutableStateOf<Throwable?>(null) }
+
+    // The charge in progress, rebuilt from disk on a short tick rather than held from the poller:
+    // the box goes off and on through a charge, and the database is what comes back with it.
+    var live by remember { mutableStateOf<LiveCharge.View?>(null) }
+    var showHistory by remember { mutableStateOf(false) }
+    var pricing by remember { mutableStateOf(false) }
+    var liveRev by remember { mutableStateOf(0) }
+
+    LaunchedEffect(liveRev) {
+        while (true) {
+            val next = withContext(Dispatchers.IO) {
+                loaded {
+                    val capacity = settings.batteryCapacityKwh
+                    LiveChargeSource.load(
+                        OdographDb.get(ctx).dao(), System.currentTimeMillis(), capacity,
+                        LiveCharge.Tariff(settings.homeRateInr, settings.outsideRateInr, settings.gstRatePct),
+                        kmPerKwh = TripRecorderService.state.value.batteryRangeAtFullKm?.let { it / capacity }
+                    )
+                }.let { if (it is Loaded.Ready) it.value else null }
+            }
+            if (next == null) {
+                // A charge that has just finished belongs in the history now, and the next one
+                // should open on its own panel rather than wherever this one was left.
+                if (live != null) {
+                    withContext(Dispatchers.IO) {
+                        loaded {
+                            val dao = OdographDb.get(ctx).dao()
+                            dao.allChargeEvents().sortedByDescending { it.startTime } to dao.chargePlaceStats()
+                        }
+                    }.let {
+                        if (it is Loaded.Ready) {
+                            events = it.value.first
+                            placeStats = it.value.second
+                        }
+                    }
+                }
+                showHistory = false
+            }
+            live = next
+            delay(LIVE_CHARGE_REFRESH_MS)
+        }
+    }
 
     // The place name/label under edit comes from Room, which is off-limits on the main thread.
     val editingId = editing?.id
@@ -511,6 +563,48 @@ fun ChargingScreen(palette: Palette) {
     val broken = failure
     if (broken != null) {
         FeatureUnavailable("CHARGING", broken, palette, m) { failure = null }
+        return@BoxWithConstraints
+    }
+
+    val charge = live
+    if (charge != null && !showHistory) {
+        LiveChargePanel(
+            charge, settings.zone, palette, m,
+            onPrice = { pricing = true },
+            onHistory = { showHistory = true }
+        )
+        if (pricing) {
+            Box(
+                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.65f)),
+                contentAlignment = Alignment.Center
+            ) {
+                ChargeCostDialog(
+                    title = "PRICE THIS CHARGE",
+                    subtitle = "The charger's tariff, or the bill if you have it. GST is added to a tariff.",
+                    gstRatePct = gst,
+                    palette = palette,
+                    m = m,
+                    onSave = { rate, bill ->
+                        pricing = false
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                loaded {
+                                    val dao = OdographDb.get(ctx).dao()
+                                    dao.setChargeCostLedger(charge.sessionId, rate, bill, gst)
+                                    // The start-of-charge prompt asks exactly this; answered here,
+                                    // it should not come back asking again.
+                                    if (TripRecorderService.state.value.pendingChargePrompt?.sessionId == charge.sessionId) {
+                                        TripRecorderService.acceptChargePrompt(charge.sessionId, dao)
+                                    }
+                                }
+                            }
+                            liveRev++
+                        }
+                    },
+                    onDismiss = { pricing = false }
+                )
+            }
+        }
         return@BoxWithConstraints
     }
 
@@ -576,7 +670,8 @@ fun ChargingScreen(palette: Palette) {
             letterSpacing = 2.sp,
             fontWeight = FontWeight.Medium
         )
-        Row(Modifier.padding(top = m.gap / 3)) {
+        Row(Modifier.padding(top = m.gap / 3), horizontalArrangement = Arrangement.spacedBy(m.gap / 2)) {
+            if (charge != null) Chip("CHARGING NOW", true, palette, m) { showHistory = false }
             Chip("ADD A CHARGE", false, palette, m, onClick = addSession)
         }
         // Fast/slow share as a bar, then the headline split numbers below it.
@@ -606,7 +701,7 @@ fun ChargingScreen(palette: Palette) {
             s.avgSlowPerKwh?.let {
                 SmallStat("₹ %.2f/kWh".format(it), "${s.slow} SLOW", palette, m)
             }
-            if (s.open > 0) SmallStat("charging", "$s.open OPEN", palette, m)
+            if (s.open > 0) SmallStat("charging", "${s.open} OPEN", palette, m)
             s.avgLossPct?.let {
                 SmallStat("−%.1f%% loss".format(it), "CHARGE LOSS", palette, m)
             }

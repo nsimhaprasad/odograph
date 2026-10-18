@@ -127,11 +127,14 @@ fun OdographApp() {
         }
     }
 
-    // The MG battery tile lives on the drive screen. While it is visible the poller may run its
-    // normal cadence; entering the screen also asks for a fresh sample immediately.
-    LaunchedEffect(tab) {
-        TripRecorderService.setTelematicsScreenVisible(tab == Tab.DRIVE)
-        if (tab == Tab.DRIVE) TripRecorderService.requestTelematicsRefresh()
+    // The MG battery tile lives on the drive screen, and a charge in progress on the charge
+    // screen. While either is in view the poller may run its normal cadence; entering one also
+    // asks for a fresh sample immediately. The charge screen earns the cadence only while the car
+    // is charging — its history is the same whether MG is asked every two minutes or every five.
+    val charging = live.batteryCharging == true
+    LaunchedEffect(tab, charging) {
+        TripRecorderService.setTelematicsScreenVisible(tab == Tab.DRIVE || (tab == Tab.CHARGE && charging))
+        if (tab == Tab.DRIVE || tab == Tab.CHARGE) TripRecorderService.requestTelematicsRefresh()
     }
 
     // A charge the car locked and nobody priced comes back here, the moment the app is open

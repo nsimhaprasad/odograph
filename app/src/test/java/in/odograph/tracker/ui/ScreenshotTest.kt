@@ -11,6 +11,7 @@ import android.graphics.Canvas
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import `in`.odograph.tracker.core.LiveCharge
 import `in`.odograph.tracker.record.TripRecorderService
 import `in`.odograph.tracker.ui.theme.Direction
 import `in`.odograph.tracker.ui.theme.ThemeMode
@@ -23,6 +24,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import java.util.TimeZone
 
 /**
  * Renders the real composables to PNGs so the UI can be reviewed without a device.
@@ -631,5 +633,34 @@ class ScreenshotTest {
             DriverScreen(liveFull.copy(batterySohPercent = 98.3, exteriorTempC = 28), 88.6f, Direction.HORIZON, paletteFor(Direction.HORIZON, night = true))
         }
         shootStill("45-horizon-band")
+    }
+
+    /** The 18 Oct 2026 fast charge at 10:44, after a stretch the box was off for, on the box's own screen. */
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `live charge panel on the box`() {
+        val plugIn = 1_792_299_375_000L
+        val asOf = 1_792_300_449_000L
+        val v = LiveCharge.View(
+            sessionId = 22, startedAt = plugIn, startSoc = 21.0, soc = 46.0, asOf = asOf, stale = false,
+            powerKw = 52.9, voltage = 335.0, current = 157.9, peakKw = 53.4, averageKw = 44.3,
+            fast = true, addedKwh = 13.23, endsAt = asOf + 52 * 60_000L, endFromCar = true, minutesLeft = 52,
+            ratePerKwhInr = 25.0, rateEntered = false, costSoFarInr = 330.6, costAtFullInr = 1044.8,
+            carRangeKm = 196.0, rangeKmPerHour = 338.6,
+            points = listOf(
+                LiveCharge.Point(plugIn + 126_000L, 21.0, 52.9),
+                LiveCharge.Point(plugIn + 758_000L, 38.0, 52.6),
+                LiveCharge.Point(asOf, 46.0, 52.9)
+            ),
+            gaps = listOf(LiveCharge.Gap(plugIn + 126_000L, plugIn + 758_000L))
+        )
+        val palette = paletteFor(Direction.ION, night = true)
+        compose.setContent {
+            BoxWithConstraints(Modifier.fillMaxSize().background(palette.ground)) {
+                val m = rememberMetrics(maxWidth, maxHeight)
+                LiveChargePanel(v, TimeZone.getTimeZone("Asia/Kolkata"), palette, m, onPrice = {}, onHistory = {})
+            }
+        }
+        shoot("50-live-charge")
     }
 }

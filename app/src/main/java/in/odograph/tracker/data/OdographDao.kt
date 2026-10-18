@@ -325,6 +325,16 @@ interface OdographDao {
     )
     fun lastSocBefore(before: Long): BatteryEntity?
 
+    /**
+     * Every frame in a window, whatever trip it was filed under, oldest first.
+     *
+     * A charge's frames land under the drive that just arrived until the car has stood long
+     * enough to count as parked, and under no trip after that, so the charge screen finds them by
+     * time. Unindexed on `t` alone; the window is one charge and the table is small.
+     */
+    @Query("SELECT * FROM battery WHERE t >= :from AND t <= :to ORDER BY t")
+    fun batteryBetween(from: Long, to: Long): List<BatteryEntity>
+
     @Query("SELECT * FROM charge_events WHERE id = :id")
     fun chargeEventById(id: Long): ChargeEventEntity?
 
