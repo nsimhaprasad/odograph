@@ -444,6 +444,53 @@ object TripRepair {
     }
 
     /**
+     * The most a drive can use and still have gone nowhere, kW·h. The smallest energy the
+     * efficiency figures will divide by: below it the reading is a step or two of charge level.
+     */
+    const val FRAGMENT_MAX_KWH = BatteryMath.MIN_EFFICIENCY_ENERGY_KWH
+
+    /** The furthest the car's own trip counter can have gone in a drive that went nowhere, km. */
+    const val FRAGMENT_MAX_CAR_KM = 0.5
+
+    /**
+     * Whether a closed drive went nowhere: the box switching on in a parked car, or a parking
+     * manoeuvre split off the end of the drive before it.
+     *
+     * All three witnesses have to agree. The track alone is not enough — a drive in a basement or
+     * through a long tunnel can have almost no usable fix and still be a drive, and the car's own
+     * counters or the charge it used then say so.
+     */
+    fun isFragment(trip: TripEntity): Boolean =
+        trip.endedAt != null &&
+            trip.distanceM < FRAGMENT_MAX_M &&
+            (trip.energyKwh ?: 0.0) < FRAGMENT_MAX_KWH &&
+            (trip.carDistanceKm ?: 0.0) < FRAGMENT_MAX_CAR_KM
+
+    /**
+     * Removes the drives that went nowhere, keeping the charge levels the box read during them.
+     *
+     * Nineteen were in the history by 23 Oct 2026: the box on for seven hours beside a charger,
+     * the car creeping 21 m into a parking bay a second after the drive that brought it there.
+     * The arrival rule cannot tell those from the start of a drive while they are happening, and
+     * the shredded runs among them were stitched back long ago, so what is left is noise in every
+     * list and every sum. The frames were real readings of a parked car and stay, as parked ones.
+     */
+    fun removeFragments(dao: OdographDao): Int {
+        var removed = 0
+        for (trip in dao.closedTrips()) {
+            if (!isFragment(trip)) continue
+            dao.moveBatteryTo(trip.id, PARKED)
+            dao.deletePointsFor(trip.id)
+            dao.deleteTrip(trip.id)
+            removed++
+        }
+        return removed
+    }
+
+    /** The trip id parked frames are filed under. */
+    private const val PARKED = -1L
+
+    /**
      * How long before a fill the level before it is still where that fill began.
      *
      * The two fills this was written for were 6 and 29 minutes after their last resting reading.

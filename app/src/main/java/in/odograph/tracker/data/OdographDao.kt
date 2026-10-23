@@ -463,21 +463,29 @@ interface OdographDao {
     // ---- docs export deltas ----
 
     /**
-     * Closed trips the docs export has not yet uploaded. [beforeMs] is the settle grace: a trip's
-     * energy/cost is finalised by the battery poller a moment after it closes, so exporting
-     * something still settling would freeze an incomplete row on the workbook forever.
+     * Every closed drive that has had time to settle, for the export to compare with what the
+     * sheet was last sent. Read whole on purpose: a correction can reach a drive of any age, and
+     * a few hundred rows a year is nothing to read once a run. [beforeMs] is the settle grace: a
+     * trip's energy and cost are finalised a moment after it closes, and sending it mid-settle
+     * would only mean sending it twice.
      */
-    /**
-     * Paged, because a box that has never backed up owes the sheet its entire history, and every
-     * trip brings its points. Unbounded, the first export built one 69 MB string on a 128 MB heap
-     * and died before it reached the network.
-     */
-    @Query("SELECT * FROM trips WHERE endedAt IS NOT NULL AND endedAt < :beforeMs AND id > :fromId ORDER BY id ASC LIMIT :limit")
-    fun docsNewTrips(fromId: Long, beforeMs: Long, limit: Int = 10): List<TripEntity>
+    @Query("SELECT * FROM trips WHERE endedAt IS NOT NULL AND endedAt < :beforeMs ORDER BY id ASC")
+    fun docsSettledTrips(beforeMs: Long): List<TripEntity>
 
-    /** Charge sessions the docs export has not yet uploaded. Closed means stable. */
-    @Query("SELECT * FROM charge_events WHERE kind IS NOT NULL AND id > :fromId ORDER BY id ASC")
-    fun docsNewCharges(fromId: Long): List<ChargeEventEntity>
+    /** Every closed charge session, for the same comparison. Closed means it has a kind. */
+    @Query("SELECT * FROM charge_events WHERE kind IS NOT NULL ORDER BY id ASC")
+    fun docsClosedCharges(): List<ChargeEventEntity>
+
+    /** What the sheet was last sent for each row of one table. */
+    @Query("SELECT * FROM docs_sent WHERE kind = :kind")
+    fun docsSent(kind: String): List<DocsSentEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun recordDocsSent(rows: List<DocsSentEntity>)
+
+    /** Forgets what the sheet holds, so the next export sends every row again. */
+    @Query("DELETE FROM docs_sent")
+    fun forgetDocsSent()
 
     /**
      * Battery frames the backup has not yet sent, oldest first.

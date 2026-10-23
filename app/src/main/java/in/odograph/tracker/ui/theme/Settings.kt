@@ -72,26 +72,18 @@ class Settings(ctx: Context) {
         set(value) = prefs.edit().putInt(KEY_DOCS_ROWS, value).apply()
 
     /**
-     * Docs-export watermarks: the last trip/charge ids and coverage day already uploaded. Only
-     * rows past these are new, so each sync stays tiny no matter how old the archive grows.
-     */
-    var lastDocsTripId: Long
-        get() = prefs.getLong(KEY_DOCS_TRIP, 0L)
-        set(value) = prefs.edit().putLong(KEY_DOCS_TRIP, value).apply()
-    var lastDocsChargeId: Long
-        get() = prefs.getLong(KEY_DOCS_CHARGE, 0L)
-        set(value) = prefs.edit().putLong(KEY_DOCS_CHARGE, value).apply()
-    /**
      * The last battery frame the backup uploaded.
      *
-     * Its own watermark rather than riding on the trip one, because parked frames belong to no
-     * trip: they carry the overnight drain and the near-full readings the pack is measured from,
-     * and a watermark keyed on trips would never send them.
+     * A watermark, unlike drives and charges: a frame never changes once written, so the newest
+     * one sent is all the export needs to know. Not keyed on trips, because parked frames belong
+     * to no trip: they carry the overnight drain and the near-full readings the pack is measured
+     * from, and a watermark keyed on trips would never send them.
      */
     var lastDocsBatteryId: Long
         get() = prefs.getLong(KEY_LAST_DOCS_BATTERY, 0L)
         set(value) = prefs.edit().putLong(KEY_LAST_DOCS_BATTERY, value).apply()
 
+    /** The last coverage day the backup uploaded; a day behind today never changes again. */
     var lastDocsDay: Int
         get() = prefs.getInt(KEY_DOCS_DAY, 0)
         set(value) = prefs.edit().putInt(KEY_DOCS_DAY, value).apply()
@@ -330,8 +322,6 @@ class Settings(ctx: Context) {
         const val KEY_DOCS_LAST = "docs_last_sync_at"
         const val KEY_DOCS_ERROR = "docs_last_error"
         const val KEY_DOCS_ROWS = "docs_last_rows"
-        const val KEY_DOCS_TRIP = "docs_trip_watermark"
-        const val KEY_DOCS_CHARGE = "docs_charge_watermark"
         const val KEY_DOCS_DAY = "docs_day_watermark"
         const val KEY_DEVICE = "device_id"
         const val KEY_ASK_DRIVE_MODE = "ask_drive_mode"

@@ -1,7 +1,10 @@
 package `in`.odograph.tracker.sync
 
 import android.content.Context
+import `in`.odograph.tracker.core.TripRepair
 import `in`.odograph.tracker.data.DailyTelemetryEntity
+import `in`.odograph.tracker.data.DocsSentEntity
+import `in`.odograph.tracker.data.OdographDao
 import `in`.odograph.tracker.data.OdographDb
 import `in`.odograph.tracker.data.PointEntity
 import `in`.odograph.tracker.ui.theme.Settings
@@ -12,11 +15,12 @@ import java.util.TimeZone
 /**
  * Incremental sync with the Google Docs workbook.
  *
- * Write path: one POST of only what has appeared since the last successful export — closed
- * trips (delayed a short grace so their energy/cost is settled), their points, closed charge
- * sessions, and coverage days — plus today's still-mutable row. Watermarks on the box make a
- * useful payload constant-sized no matter how many years of history accumulate; the workbook is
- * the archive, not a mirror that has to be re-uploaded to keep existing.
+ * Write path: one POST of only what the sheet does not yet hold as the box holds it — closed
+ * trips (delayed a short grace so their energy/cost is settled) that are new or have changed
+ * since they went up, the points of the new ones, closed charge sessions likewise, and coverage
+ * days — plus today's still-mutable row. Trips and charges are compared row by row against a
+ * digest of what was last sent, so a correction to a drive of any age follows it to the sheet;
+ * battery frames and days never change once written and still go behind watermarks.
  *
  * The Apps Script appends those rows idempotently (a retried POST never duplicates) and rebuilds
  * the analytics sheet from the workbook's own history. Read path: a GET that returns the
@@ -86,10 +90,23 @@ object SheetsSync {
             val places = dao.allPlaces()
             var sent = 0
 
+            // Worked out once per run: every settled drive and closed charge whose sheet copy is
+            // missing or out of date. A drive that went nowhere is not a drive, and is never sent.
+            val tripsOnSheet = dao.docsSent(DocsSentEntity.TRIP).associate { it.rowId to it.fingerprint }
+            val dueTrips = dao.docsSettledTrips(System.currentTimeMillis() - SETTLE_GRACE_MS)
+                .filterNot { TripRepair.isFragment(it) }
+                .map { it to SheetsJson.fingerprint(it) }
+                .filter { (trip, print) -> tripsOnSheet[trip.id] != print }
+            val chargesOnSheet = dao.docsSent(DocsSentEntity.CHARGE).associate { it.rowId to it.fingerprint }
+            var dueCharges = dao.docsClosedCharges()
+                .map { it to SheetsJson.fingerprint(it) }
+                .filter { (charge, print) -> chargesOnSheet[charge.id] != print }
+            val pages = dueTrips.chunked(TRIPS_PER_PAGE).iterator()
+
             repeat(MAX_PAGES_PER_RUN) {
-                val now = System.currentTimeMillis()
-                val trips = dao.docsNewTrips(s.lastDocsTripId, now - SETTLE_GRACE_MS, TRIPS_PER_PAGE)
-                val charges = dao.docsNewCharges(s.lastDocsChargeId)
+                val due = if (pages.hasNext()) pages.next() else emptyList()
+                val trips = due.map { it.first }
+                val charges = dueCharges.map { it.first }
                 val days = DocsDelta.selectDays(dao.telemetryDaysAfter(s.lastDocsDay), today)
                 val battery = dao.docsNewBattery(s.lastDocsBatteryId, BATTERY_PER_PAGE)
 
@@ -97,10 +114,13 @@ object SheetsSync {
                     return Outbound.Result(sent, sent)
                 }
 
-                val points = trips.flatMap { DocsDelta.thinPoints(dao.pointsFor(it.id)) }
+                // Only a drive the sheet has never had brings its track: the script keeps the first
+                // track it is given for a drive, so sending it again would only cost the upload.
+                val points = trips.filter { it.id !in tripsOnSheet }
+                    .flatMap { DocsDelta.thinPoints(dao.pointsFor(it.id)) }
                 // Whether another page follows. The script rebuilds its analytics tab on every
                 // POST, which is pointless forty times in a row; it now waits for the last one.
-                val more = trips.size == TRIPS_PER_PAGE || battery.size == BATTERY_PER_PAGE
+                val more = pages.hasNext() || battery.size == BATTERY_PER_PAGE
                 val body = SheetsJson.stats(
                     deviceId = deviceId,
                     trips = trips,
@@ -122,20 +142,36 @@ object SheetsSync {
                         "endpoint returned HTTP $code. Is the bundled Apps Script deployed at this URL?"
                     )
                 }
-                trips.maxOfOrNull { it.id }?.let { s.lastDocsTripId = it }
-                charges.maxOfOrNull { it.id }?.let { s.lastDocsChargeId = it }
+                // What landed is recorded as it was sent. A row that changed while the page was
+                // in flight no longer matches its digest, and goes again next run.
+                dao.recordDocsSent(
+                    due.map { (trip, print) -> DocsSentEntity(DocsSentEntity.TRIP, trip.id, print) } +
+                        dueCharges.map { (charge, print) -> DocsSentEntity(DocsSentEntity.CHARGE, charge.id, print) }
+                )
+                dueCharges = emptyList()
                 battery.maxOfOrNull { it.id }?.let { s.lastDocsBatteryId = it }
                 s.lastDocsDay = DocsDelta.nextDayWatermark(s.lastDocsDay, days, today)
                 sent += trips.size + points.size + charges.size + days.size
 
-                // A page that was not full was the last one; the loop above would only find it
-                // empty next time round, at the cost of five more queries.
-                if (trips.size < TRIPS_PER_PAGE && battery.size < BATTERY_PER_PAGE) {
-                    return Outbound.Result(sent, sent)
-                }
+                // Nothing left to page through; the loop above would only find it empty next time
+                // round, at the cost of five more queries.
+                if (!more) return Outbound.Result(sent, sent)
             }
             Outbound.Result(sent, sent)
         }.getOrElse { Outbound.Result(0, 0, it.message ?: it::class.java.simpleName) }
+    }
+
+    /**
+     * Records every closed drive and charge as already on the sheet, as it stands.
+     *
+     * For a history that came from the sheet: a restore read these rows out of it, and without
+     * this the next export would push the whole of it straight back.
+     */
+    fun markAllSent(dao: OdographDao) {
+        dao.recordDocsSent(
+            dao.docsSettledTrips(Long.MAX_VALUE).map { DocsSentEntity(DocsSentEntity.TRIP, it.id, SheetsJson.fingerprint(it)) } +
+                dao.docsClosedCharges().map { DocsSentEntity(DocsSentEntity.CHARGE, it.id, SheetsJson.fingerprint(it)) }
+        )
     }
 
     private fun today(): Long = System.currentTimeMillis()
@@ -236,10 +272,11 @@ object SheetsSync {
      * histories that reference each other by row id cannot be made to work. The caller is
      * responsible for asking first.
      *
-     * The watermarks are moved to the restored maxima afterwards. Without that the next export
-     * would treat the entire restored history as new and push all of it back to the sheet it just
-     * came from — harmless, because the script overwrites by key, but a pointless upload of
-     * everything on a connection that is often a phone hotspot.
+     * The restored rows are recorded as on the sheet, and the watermarks moved to the restored
+     * maxima, afterwards. Without that the next export would treat the entire restored history as
+     * new and push all of it back to the sheet it just came from — harmless, because the script
+     * overwrites by key, but a pointless upload of everything on a connection that is often a
+     * phone hotspot.
      */
     fun restoreFromSheet(ctx: Context, url: String): SheetsRestore.Result {
         if (url.isBlank()) return SheetsRestore.Result(false, "No docs link configured.")
@@ -257,7 +294,7 @@ object SheetsSync {
 
         val db = OdographDb.get(ctx)
         val result = SheetsRestore.apply(db.dao(), snapshot) { db.clearAllTables() }
-        if (result.ok) advanceWatermarks(Settings(ctx), snapshot)
+        if (result.ok) advanceWatermarks(Settings(ctx), db.dao(), snapshot)
         return result
     }
 
@@ -268,9 +305,8 @@ object SheetsSync {
     internal fun exportUrl(url: String): String =
         url + (if (url.contains('?')) "&" else "?") + "export=all"
 
-    private fun advanceWatermarks(settings: Settings, snapshot: SheetsRestore.Snapshot) {
-        snapshot.trips.maxOfOrNull { it.id }?.let { settings.lastDocsTripId = it }
-        snapshot.charges.maxOfOrNull { it.id }?.let { settings.lastDocsChargeId = it }
+    private fun advanceWatermarks(settings: Settings, dao: OdographDao, snapshot: SheetsRestore.Snapshot) {
+        markAllSent(dao)
         snapshot.battery.maxOfOrNull { it.id }?.let { settings.lastDocsBatteryId = it }
         snapshot.telemetry.maxOfOrNull { it.day }?.let { settings.lastDocsDay = it }
     }

@@ -254,7 +254,7 @@ class TripRecorderService : Service() {
          * Bumped when a new correction is added, which reruns the pass over drives an earlier
          * revision already visited.
          */
-        private const val REPAIR_REVISION = 9
+        private const val REPAIR_REVISION = 10
 
         /**
          * The revision the track repairs reached: top speeds, stitched fragments, impossible
@@ -262,6 +262,9 @@ class TripRecorderService : Service() {
          * history audit's, gated on its own so those never run twice.
          */
         private const val TRACK_REPAIR_REVISION = 8
+
+        /** The revision the 18 Oct 2026 history audit's corrections reached. */
+        private const val HISTORY_REPAIR_REVISION = 9
 
         /** A single drive can never really run this long; past it the start is a clock-skew artefact. */
         private const val MAX_OPEN_TRIP_MS = 48 * 3_600_000L
@@ -648,7 +651,7 @@ class TripRecorderService : Service() {
                 // A separate gate from the track repairs above, so a box that has run those does
                 // not run them again: they rebuild figures from the stored track, which they then
                 // thin, and over the thinned track a re-run lowered ten drives' top speeds.
-                if (settings.repairRevision in TRACK_REPAIR_REVISION until REPAIR_REVISION) {
+                if (settings.repairRevision in TRACK_REPAIR_REVISION until HISTORY_REPAIR_REVISION) {
                     // What the 18 Oct 2026 audit of the box's own database found: "0 km" drives
                     // the boot clock invented, fills the box woke into booked from where it woke,
                     // and drives recorded on through the night. Then every drive is priced again,
@@ -667,12 +670,22 @@ class TripRecorderService : Service() {
                     }.getOrNull()
                     val rebilled = runCatching { TripRecovery.rebillDrives(dao) }.getOrNull()
                     if (phantoms != null && fills != null && dwells != null && remeasured != null && rebilled != null) {
-                        settings.repairRevision = REPAIR_REVISION
+                        settings.repairRevision = HISTORY_REPAIR_REVISION
                         Diagnostics.crumb(
                             "repair: removed $phantoms boot-clock phantoms; re-anchored $fills fills; " +
                                 "trimmed $dwells overnight dwells; re-measured $remeasured charger-ended drives; " +
                                 "re-priced $rebilled drives"
                         )
+                    }
+                }
+                // The drives that went nowhere: the box switching on in a parked car, and the
+                // parking manoeuvre split off the end of a drive. The export no longer sends them;
+                // this takes the ones already recorded out of the history too.
+                if (settings.repairRevision in HISTORY_REPAIR_REVISION until REPAIR_REVISION) {
+                    val fragments = runCatching { TripRepair.removeFragments(dao) }.getOrNull()
+                    if (fragments != null) {
+                        settings.repairRevision = REPAIR_REVISION
+                        Diagnostics.crumb("repair: removed $fragments drives that went nowhere")
                     }
                 }
 

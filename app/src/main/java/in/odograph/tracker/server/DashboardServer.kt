@@ -356,8 +356,7 @@ object DashboardServer {
                             runCatching { `in`.odograph.tracker.core.TripRepair.thinAllTracks(dao) }
                         }
                         if (params["resend"] == "1") {
-                            settings.lastDocsTripId = 0
-                            settings.lastDocsChargeId = 0
+                            runCatching { OdographDb.get(app).dao().forgetDocsSent() }
                             settings.lastDocsBatteryId = 0
                             settings.lastDocsDay = 0
                         }

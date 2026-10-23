@@ -735,4 +735,25 @@ class MigrationTest {
             assertThat(c.isNull(2)).isTrue()
         }
     }
+
+    @Test
+    fun `migrating from v16 makes room for what the sheet was sent`() {
+        val db = openV7()
+        listOf(
+            OdographDb.MIGRATION_7_8, OdographDb.MIGRATION_8_9, OdographDb.MIGRATION_9_10,
+            OdographDb.MIGRATION_10_11, OdographDb.MIGRATION_11_12, OdographDb.MIGRATION_12_13,
+            OdographDb.MIGRATION_13_14, OdographDb.MIGRATION_14_15, OdographDb.MIGRATION_15_16
+        ).forEach { it.migrate(db) }
+
+        OdographDb.MIGRATION_16_17.migrate(db)
+
+        db.execSQL("INSERT INTO docs_sent (kind, rowId, fingerprint) VALUES ('trip', 7, -42)")
+        db.query("SELECT kind, rowId, fingerprint FROM docs_sent").use { c ->
+            assertThat(c.moveToFirst()).isTrue()
+            assertThat(c.getString(0)).isEqualTo("trip")
+            assertThat(c.getLong(1)).isEqualTo(7)
+            assertThat(c.getLong(2)).isEqualTo(-42)
+            assertThat(c.count).`as`("an upgraded box has sent nothing it can vouch for").isEqualTo(1)
+        }
+    }
 }

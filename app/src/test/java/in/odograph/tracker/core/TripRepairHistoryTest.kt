@@ -70,6 +70,50 @@ class TripRepairHistoryTest {
         assertThat(dao.tripById(id)).isNotNull()
     }
 
+    // ---------------------------------------------------------------- the box waking in a parked car
+
+    /**
+     * 22 Oct 2026: parking under the office, the car crept 21 m, the fix went to a cell tower and
+     * the box closed a "drive" one second after the real one. Nineteen of these were in the history.
+     */
+    @Test
+    fun `a drive that never got anywhere is removed, and its readings are kept as parked`() {
+        val stub = dao.startTrip(oct10)
+        dao.appendPoint(PointEntity(0, stub, oct10, 12.92, 77.65, 2.7f, null, 900.0, 5f, false))
+        dao.finishTrip(stub, oct10 + 13_000L, 21.0, 13, 11, 2.7f, 1.6, 0.0, 0.0, 0.0)
+        dao.insertBattery(BatteryEntity(tripId = stub, t = oct10, socPercent = 88.0))
+        val real = closedDrive(oct10 + 60 * min, 30_000.0)
+
+        assertThat(TripRepair.removeFragments(dao)).isEqualTo(1)
+
+        assertThat(dao.tripById(stub)).isNull()
+        assertThat(dao.pointsFor(stub)).isEmpty()
+        assertThat(dao.batteryRangeFor(stub)).isEmpty()
+        assertThat(dao.batteryBetween(oct10, oct10).map { it.tripId })
+            .`as`("the charge level the box read is still a reading").containsExactly(-1L)
+        assertThat(dao.tripById(real)).isNotNull()
+    }
+
+    /** The car's own counters saw it go somewhere, whatever the GPS made of it. */
+    @Test
+    fun `a short drive the car measured is kept`() {
+        val byCar = closedDrive(oct10, 40.0)
+        dao.setCarCounters(byCar, 0.3, 1.2)
+        val byEnergy = closedDrive(oct10 + 60 * min, 40.0)
+        dao.setChargeSummary(byEnergy, 80.0, 79.0, 0.6)
+
+        assertThat(TripRepair.removeFragments(dao)).isZero()
+        assertThat(dao.tripById(byCar)).isNotNull()
+        assertThat(dao.tripById(byEnergy)).isNotNull()
+    }
+
+    @Test
+    fun `a drive still open is never a fragment`() {
+        val open = dao.startTrip(oct10)
+        assertThat(TripRepair.removeFragments(dao)).isZero()
+        assertThat(dao.tripById(open)).isNotNull()
+    }
+
     // ---------------------------------------------------------------- fills the box woke into
 
     private fun resting(t: Long, soc: Double) =
