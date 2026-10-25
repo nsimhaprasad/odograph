@@ -106,6 +106,17 @@ interface OdographDao {
     fun batteryRangeFor(tripId: Long): List<BatteryEntity>
 
     /**
+     * Frames taken on drives since [since] that carry both of the car's counters, drive by drive.
+     * What [in.odograph.tracker.core.SpeedRange] learns the cost of each speed from.
+     */
+    @Query(
+        """SELECT * FROM battery WHERE tripId >= 0 AND t >= :since
+           AND odometerKm IS NOT NULL AND powerUsageSinceLastChargeKwh IS NOT NULL
+           ORDER BY tripId ASC, t ASC"""
+    )
+    fun drivingFrames(since: Long): List<BatteryEntity>
+
+    /**
      * Writes the trip-level charge summary. Each value is only ever replaced with a real reading:
      * COALESCE keeps whatever is stored when the argument is null, so a trip that produced no
      * charge data keeps nulls (meaning "no data"), never a fabricated zero.

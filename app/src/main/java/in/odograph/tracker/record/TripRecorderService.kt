@@ -37,6 +37,7 @@ import `in`.odograph.tracker.core.Departure
 import `in`.odograph.tracker.core.EfficiencyStats
 import `in`.odograph.tracker.core.RangeCalibration
 import `in`.odograph.tracker.core.RangeModel
+import `in`.odograph.tracker.core.SpeedRange
 import `in`.odograph.tracker.core.SpeedSanity
 import `in`.odograph.tracker.core.TripStats
 import `in`.odograph.tracker.core.TripRepair
@@ -72,6 +73,10 @@ class TripRecorderService : Service() {
         /** Measured pack state of health, percent of nameplate. Slowly-changing, cached. */
         val batterySohPercent: Double? = null,
         val batteryCharging: Boolean? = null,
+        /** The charger is plugged in, whether or not current is flowing yet. */
+        val batteryPluggedIn: Boolean? = null,
+        /** When the car last answered with a battery reading, wall-clock milliseconds. */
+        val telematicsCheckedAt: Long? = null,
         /**
          * The MG telematics link. True after a poll round-trip (login + status) succeeded, false
          * after any step failed, null before the first attempt or while the poller is switched
@@ -82,6 +87,12 @@ class TripRecorderService : Service() {
         val batteryMileageKmPerKwh: Double? = null,
         /** What a 100% charge would carry you, from real consumption (or the car's estimate). */
         val batteryRangeAtFullKm: Double? = null,
+        /** A full pack in town, km, from what the car costs at town speeds. Null until learned. */
+        val townRangeAtFullKm: Double? = null,
+        /** A full pack on the highway as this car is driven there, km. Null without highway history. */
+        val highwayRangeAtFullKm: Double? = null,
+        /** The highway speed the range figures are quoted at, km/h; null while they are the town figure. */
+        val rangeAtSpeedKmh: Double? = null,
         /**
          * Range remaining at the current SOC, km, from the box's own consumption history. Null
          * until enough instrumented drives exist to trust real-world efficiency over the car.
@@ -280,6 +291,9 @@ class TripRecorderService : Service() {
          * night does not hoard fixes or date its next departure to the previous evening.
          */
         private const val MAX_PENDING_FIXES = 60
+
+        /** How far back the speed curve learns from, milliseconds. */
+        private const val SPEED_CURVE_HISTORY_MS = 183L * 24 * 3_600_000L
 
 
         private val _state = MutableStateFlow(LiveState())
@@ -527,6 +541,12 @@ class TripRecorderService : Service() {
      * from here in between. Volatile because the pump and the refresh run on different threads.
      */
     @Volatile private var learnedKwhPer100Km: Double? = null
+
+    /**
+     * What the car has cost at each speed, from the stretches of the last [SPEED_CURVE_HISTORY_MS].
+     * Same cadence as [rangeAccuracy]: it cannot change until another drive has been measured.
+     */
+    @Volatile private var speedCurve: SpeedRange.Curve? = null
 
     /** The blended fill rate this drive would be billed at, ₹ per kW·h. Same cadence as above. */
     @Volatile private var blendedRateInr: Double? = null
@@ -786,7 +806,7 @@ class TripRecorderService : Service() {
             if (!settings.telematicsEnabled || phone.isBlank() || password.isBlank()) {
                 client = null
                 creds = null
-                _state.value = _state.value.copy(batterySocPercent = null, batteryCharging = null, telematicsConnected = null, odoDriftKm = null)
+                _state.value = _state.value.copy(batterySocPercent = null, batteryCharging = null, batteryPluggedIn = null, telematicsConnected = null, odoDriftKm = null)
                 // Deliberately off is not an outage; drop any reminder so it cannot nag on.
                 clearMgLostNotification()
                 noNetworkSinceElapsed = null
@@ -989,14 +1009,19 @@ class TripRecorderService : Service() {
                             dao.setChargeSummary(tripId, samples.first().socPercent, soc, energy)
                         }
                         val readout = LiveRangeReadout.compute(
-                            dao, tripId, state.distanceM, soc, ch, capacity, rangeAccuracy, energy
+                            dao, tripId, state.distanceM, soc, ch, capacity, rangeAccuracy, energy, speedCurve
                         )
                         _state.value = state.copy(
                             batterySocPercent = soc,
                             batterySohPercent = cachedSohPercent,
                             batteryCharging = ch.isCharging,
+                            batteryPluggedIn = ch.isPluggedIn,
+                            telematicsCheckedAt = now,
                             batteryMileageKmPerKwh = readout.kmPerKwh,
                             batteryRangeAtFullKm = readout.rangeAtFullKm,
+                            townRangeAtFullKm = readout.townAtFullKm,
+                            highwayRangeAtFullKm = readout.highwayAtFullKm,
+                            rangeAtSpeedKmh = readout.atSpeedKmh,
                             batteryRangeKm = readout.smartRangeKm,
                             mgBatteryRangeKm = ch.rangeKm,
                             liveRangeKm = readout.liveRangeKm,
@@ -1011,15 +1036,20 @@ class TripRecorderService : Service() {
                         // quote on the glass between trips, and the driver saw the range jump
                         // from 200 to 400 and back at every stop.
                         val readout = LiveRangeReadout.compute(
-                            dao, NO_TRIP, 0.0, soc, ch, capacity, rangeAccuracy, energy = null
+                            dao, NO_TRIP, 0.0, soc, ch, capacity, rangeAccuracy, energy = null, curve = speedCurve
                         )
                         _state.value = _state.value.copy(
                             batterySocPercent = soc,
                             batteryCharging = ch.isCharging,
+                            batteryPluggedIn = ch.isPluggedIn,
+                            telematicsCheckedAt = now,
                             tripEnergyKwh = null,
                             tripCostInr = null,
                             batteryMileageKmPerKwh = null,
                             batteryRangeAtFullKm = readout.rangeAtFullKm,
+                            townRangeAtFullKm = readout.townAtFullKm,
+                            highwayRangeAtFullKm = readout.highwayAtFullKm,
+                            rangeAtSpeedKmh = readout.atSpeedKmh,
                             batteryRangeKm = readout.smartRangeKm,
                             mgBatteryRangeKm = ch.rangeKm,
                             liveRangeKm = null,
@@ -1028,8 +1058,9 @@ class TripRecorderService : Service() {
                     }
                 } else {
                     _state.value = _state.value.copy(
-                        batterySocPercent = null, batteryCharging = null,
+                        batterySocPercent = null, batteryCharging = null, batteryPluggedIn = null,
                         batteryRangeAtFullKm = null, batteryRangeKm = null, mgBatteryRangeKm = null,
+                        townRangeAtFullKm = null, highwayRangeAtFullKm = null, rangeAtSpeedKmh = null,
                         odoDriftKm = null
                     )
                 }
@@ -1445,6 +1476,11 @@ class TripRecorderService : Service() {
             // The same two figures the sweep uses to estimate a closed drive, so what the screen
             // shows live and what the archive shows afterwards come from one rule.
             learnedKwhPer100Km = EnergySweep.learnedKwhPer100Km(dao, settings.zone)
+            // Six months: long enough that a speed driven once a month still has a figure, short
+            // enough that a summer of air conditioning gives way to the cooler months.
+            speedCurve = SpeedRange.learn(
+                SpeedRange.stretches(dao.drivingFrames(System.currentTimeMillis() - SPEED_CURVE_HISTORY_MS))
+            )
             // The cost of one kilowatt-hour *is* the blended rate: asking the real billing
             // function for it keeps this from ever disagreeing with how a measured drive is priced.
             blendedRateInr = TripRecovery.driveCost(dao, 1.0, startedAt ?: System.currentTimeMillis())

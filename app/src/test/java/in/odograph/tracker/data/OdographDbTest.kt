@@ -381,4 +381,24 @@ class OdographDbTest {
         @Suppress("UNCHECKED_CAST")
         return result as T
     }
+
+    /** What the speed curve learns from: frames taken on drives, with both of the car's counters. */
+    @Test
+    fun `driving frames are the recent drive frames that carry the car's counters`() {
+        val dao = db.dao()
+        fun frame(trip: Long, t: Long, odo: Double? = 100.0, used: Double? = 1.0) = dao.insertBattery(
+            BatteryEntity(tripId = trip, t = t, odometerKm = odo, powerUsageSinceLastChargeKwh = used)
+        )
+        frame(trip = 2, t = 5_000L)
+        frame(trip = 1, t = 4_000L)
+        frame(trip = 1, t = 3_000L)
+        frame(trip = -1, t = 3_500L)
+        frame(trip = 1, t = 3_600L, odo = null)
+        frame(trip = 1, t = 3_700L, used = null)
+        frame(trip = 1, t = 500L)
+
+        val rows = dao.drivingFrames(since = 1_000L)
+
+        assertThat(rows.map { it.tripId to it.t }).containsExactly(1L to 3_000L, 1L to 4_000L, 2L to 5_000L)
+    }
 }

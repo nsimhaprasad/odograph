@@ -180,6 +180,34 @@ class DriverStatsTest {
     }
 
     /**
+     * One full-pack figure answered for whatever the last ten drives were, and the week's
+     * commuting oversold the weekend's highway. Both are given instead, each from its own driving.
+     */
+    @Test
+    fun `with a speed curve the town and highway figures replace the single full-pack figure`() {
+        val stats = secondaryStats(
+            live.copy(batteryRangeAtFullKm = 369.0, townRangeAtFullKm = 369.4, highwayRangeAtFullKm = 335.8)
+        )
+
+        assertThat(stats).contains(DriverStat("369", "TOWN AT FULL"), DriverStat("336", "HWY AT FULL"))
+        assertThat(stats.map { it.label }).doesNotContain("KM AT FULL")
+    }
+
+    @Test
+    fun `with no highway history only the town figure is given`() {
+        val labels = secondaryStats(live.copy(batteryRangeAtFullKm = 369.0, townRangeAtFullKm = 369.0)).map { it.label }
+
+        assertThat(labels).contains("TOWN AT FULL").doesNotContain("HWY AT FULL", "KM AT FULL")
+    }
+
+    @Test
+    fun `the range caption says which speed the range is quoted at`() {
+        assertThat(rangeCaption(rangeReadout(290.0, 214.0, atSpeedKmh = 104.0)!!))
+            .isEqualTo("KM AT 100 KM/H  ·  CAR 214")
+        assertThat(rangeCaption(rangeReadout(290.0, null, atSpeedKmh = 116.0)!!)).isEqualTo("KM AT 120 KM/H")
+    }
+
+    /**
      * The two energy readings used to share the caption "THIS RIDE", so the screen showed the same
      * label over two different numbers and neither could be identified at a glance.
      */

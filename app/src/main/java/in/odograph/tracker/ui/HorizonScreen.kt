@@ -274,7 +274,7 @@ private fun HzCharge(
     live: TripRecorderService.LiveState, palette: Palette, m: Metrics, modifier: Modifier = Modifier
 ) {
     val soc = live.batterySocPercent
-    val readout = rangeReadout(live.batteryRangeKm, live.mgBatteryRangeKm)
+    val readout = rangeReadout(live.batteryRangeKm, live.mgBatteryRangeKm, live.rangeAtSpeedKmh)
     if (soc == null && readout == null) return
     val level = soc?.let { socLevel(it) } ?: SocLevel.HEALTHY
     val stateColor by animateColorAsState(socColor(level, palette), tween(700), label = "hzState")

@@ -28,8 +28,16 @@ data class DriverStat(val value: String, val label: String)
  */
 enum class SocLevel { HEALTHY, LOW, CRITICAL }
 
-/** Remaining range, whose estimate it came from, and the car's figure when worth cross-checking. */
-data class RangeReadout(val km: Double, val fromCar: Boolean, val crossCheckKm: Double?)
+/**
+ * Remaining range, whose estimate it came from, and the car's figure when worth cross-checking.
+ * [atSpeedKmh] is the highway speed the range is quoted at, null when it is the town figure.
+ */
+data class RangeReadout(
+    val km: Double,
+    val fromCar: Boolean,
+    val crossCheckKm: Double?,
+    val atSpeedKmh: Double? = null
+)
 
 /** At or below this the fill turns amber — close enough that the next charge needs planning. */
 const val SOC_LOW_PERCENT = 30.0
@@ -55,13 +63,14 @@ fun socLevel(socPercent: Double): SocLevel = when {
  * drives exist to trust it; the car's quote stands in until then. When both are known the car's
  * figure rides along as a small cross-check — but only when the two genuinely disagree.
  */
-fun rangeReadout(smartKm: Double?, carKm: Double?): RangeReadout? {
+fun rangeReadout(smartKm: Double?, carKm: Double?, atSpeedKmh: Double? = null): RangeReadout? {
     val main = smartKm ?: carKm ?: return null
     val disagrees = smartKm != null && carKm != null && abs(smartKm - carKm) >= RANGE_AGREEMENT_KM
     return RangeReadout(
         km = main,
         fromCar = smartKm == null,
-        crossCheckKm = if (disagrees) carKm else null
+        crossCheckKm = if (disagrees) carKm else null,
+        atSpeedKmh = atSpeedKmh?.takeIf { smartKm != null }
     )
 }
 
@@ -102,7 +111,14 @@ fun secondaryStats(live: TripRecorderService.LiveState): List<DriverStat> = buil
     // The charge read at this drive's own rate. Its scale is the main range figure above it: a
     // live number well above that is a gentle hour, well below it is a hint to ease off.
     live.liveRangeKm?.let { add(DriverStat("%.0f".format(it), "KM THIS DRIVE")) }
-    live.batteryRangeAtFullKm?.let { add(DriverStat("%.0f".format(it), "KM AT FULL")) }
+    // What a full pack carries in town and on the highway, each learned from its own driving, so
+    // a week of commuting cannot oversell the weekend. The single figure only until those exist.
+    if (live.townRangeAtFullKm != null) {
+        add(DriverStat("%.0f".format(live.townRangeAtFullKm), "TOWN AT FULL"))
+        live.highwayRangeAtFullKm?.let { add(DriverStat("%.0f".format(it), "HWY AT FULL")) }
+    } else {
+        live.batteryRangeAtFullKm?.let { add(DriverStat("%.0f".format(it), "KM AT FULL")) }
+    }
     if (live.elevGainM > 0 || live.elevLossM > 0) {
         add(DriverStat("↑%.0f ↓%.0f".format(live.elevGainM, live.elevLossM), "CLIMB M"))
     }
@@ -161,6 +177,15 @@ fun odoCaption(driftKm: Double?): String = buildString {
 
 /** The range line: the trusted figure, and the car's own when it is worth a second look. */
 fun rangeCaption(readout: RangeReadout): String = buildString {
-    append(if (readout.fromCar) "KM RANGE · CAR" else "KM RANGE")
+    // To the nearest ten: the cost of each speed is learned in ten-km/h bands, and a caption
+    // ticking 103, 104, 102 would read as precision the figure does not have.
+    val speed = readout.atSpeedKmh?.let { (it / 10.0).roundToInt() * 10 }
+    append(
+        when {
+            readout.fromCar -> "KM RANGE · CAR"
+            speed != null -> "KM AT $speed KM/H"
+            else -> "KM RANGE"
+        }
+    )
     readout.crossCheckKm?.let { append("  ·  CAR ").append(it.roundToInt()) }
 }

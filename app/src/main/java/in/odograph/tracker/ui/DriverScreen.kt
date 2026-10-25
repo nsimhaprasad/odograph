@@ -339,7 +339,7 @@ private fun RangePanel(
     modifier: Modifier = Modifier
 ) {
     val soc = live.batterySocPercent
-    val readout = rangeReadout(live.batteryRangeKm, live.mgBatteryRangeKm)
+    val readout = rangeReadout(live.batteryRangeKm, live.mgBatteryRangeKm, live.rangeAtSpeedKmh)
     if (soc == null && readout == null) return
 
     val level = soc?.let { socLevel(it) } ?: SocLevel.HEALTHY

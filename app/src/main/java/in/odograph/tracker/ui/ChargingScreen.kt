@@ -24,6 +24,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -494,7 +495,14 @@ fun ChargingScreen(palette: Palette) {
     var pricing by remember { mutableStateOf(false) }
     var liveRev by remember { mutableStateOf(0) }
 
-    LaunchedEffect(liveRev) {
+    // What the car last said about the plug: so an empty screen says why it is empty, and so a
+    // charge that has just started is read off disk at once rather than at the next tick.
+    val car by TripRecorderService.state.collectAsState()
+    val plug = plugState(car.batteryCharging, car.batteryPluggedIn)
+    val status = chargeStatusLine(plug, car.telematicsConnected, car.telematicsCheckedAt, settings.zone)
+    val statusColor = if (chargeWantsLivePolling(plug)) palette.accent else palette.dim
+
+    LaunchedEffect(liveRev, plug) {
         while (true) {
             val next = withContext(Dispatchers.IO) {
                 loaded {
@@ -648,6 +656,12 @@ fun ChargingScreen(palette: Palette) {
     if (events.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                status?.let {
+                    Text(
+                        text = it, color = statusColor, fontSize = m.label, letterSpacing = 1.4.sp,
+                        fontWeight = FontWeight.Medium, modifier = Modifier.padding(bottom = m.gap)
+                    )
+                }
                 Text(
                     text = "No charge sessions yet.\n" +
                         "Most fills happen with the box switched off, so they are worked out from " +
@@ -675,6 +689,13 @@ fun ChargingScreen(palette: Palette) {
             letterSpacing = 2.sp,
             fontWeight = FontWeight.Medium
         )
+        // Only while no charge is on disk: a live one has its own panel and its own clock.
+        if (charge == null) status?.let {
+            Text(
+                text = it, color = statusColor, fontSize = m.label, letterSpacing = 1.4.sp,
+                fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = m.gap / 3)
+            )
+        }
         Row(Modifier.padding(top = m.gap / 3), horizontalArrangement = Arrangement.spacedBy(m.gap / 2)) {
             if (charge != null) Chip("CHARGING NOW", true, palette, m) { showHistory = false }
             Chip("ADD A CHARGE", false, palette, m, onClick = addSession)
