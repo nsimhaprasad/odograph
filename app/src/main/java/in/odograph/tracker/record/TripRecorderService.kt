@@ -94,6 +94,11 @@ class TripRecorderService : Service() {
         /** The highway speed the range figures are quoted at, km/h; null while they are the town figure. */
         val rangeAtSpeedKmh: Double? = null,
         /**
+         * What the car has cost at each speed, for the range dial to read the speedometer against.
+         * Null until enough driving has been measured to learn it.
+         */
+        val speedCurve: SpeedRange.Curve? = null,
+        /**
          * Range remaining at the current SOC, km, from the box's own consumption history. Null
          * until enough instrumented drives exist to trust real-world efficiency over the car.
          */
@@ -1481,6 +1486,8 @@ class TripRecorderService : Service() {
             speedCurve = SpeedRange.learn(
                 SpeedRange.stretches(dao.drivingFrames(System.currentTimeMillis() - SPEED_CURVE_HISTORY_MS))
             )
+            // The dial reads the speedometer against it every frame, so the screen holds it too.
+            _state.update { it.copy(speedCurve = speedCurve) }
             // The cost of one kilowatt-hour *is* the blended rate: asking the real billing
             // function for it keeps this from ever disagreeing with how a measured drive is priced.
             blendedRateInr = TripRecovery.driveCost(dao, 1.0, startedAt ?: System.currentTimeMillis())

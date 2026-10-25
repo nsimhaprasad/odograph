@@ -69,7 +69,10 @@ class LayoutFitTest {
         elevLossM = 142.0,
         odoKm = 20_431.0,
         odoDriftKm = 1.8,
-        speedLimitKmh = 80
+        speedLimitKmh = 80,
+        townRangeAtFullKm = 367.0,
+        highwayRangeAtFullKm = 338.0,
+        speedCurve = `in`.odograph.tracker.core.MgFixtures.SPEED_CURVE
     )
 
     private val route = List(60) { i ->

@@ -86,8 +86,17 @@ object SpeedRange {
         /** The band centred on 55 km/h, then 65, and on to 125. */
         private val bands: DoubleArray,
         /** Air resistance: the fitted cost grows by this per (km/h)². */
-        private val dragPerKmh2: Double
+        private val dragPerKmh2: Double,
+        /** Which bands have real driving behind them, rather than only the fitted curve. */
+        private val driven: BooleanArray = BooleanArray(BANDS) { true }
     ) {
+        /**
+         * The cheapest this car has been to drive, town or open road: only speeds it has actually
+         * been driven at, so the far end of the dial is never a speed the curve merely imagines.
+         */
+        val bestKwhPer100Km: Double =
+            (listOf(townKwhPer100Km) + bands.indices.filter { driven[it] }.map { bands[it] }).min()
+
         fun kwhPer100KmAt(speedKmh: Double): Double {
             if (speedKmh < TOWN_MAX_KMH) return townKwhPer100Km
             val first = centre(0)
@@ -172,12 +181,22 @@ object SpeedRange {
                 if (km >= PRIOR_KM) Triple(centre(k), pooled(s)!!, km) else null
             }
         ) ?: ((pooled(open) ?: townCost) to 0.0)
+        // The fit smooths the bands it was drawn through and carries the cost upward past them. It
+        // is not allowed to carry it downward: below the slowest open-road speed driven, a quadratic
+        // through two highway bands falls toward a cost no car has, cheaper than town.
+        val driven = BooleanArray(BANDS) { k -> measured[k].sumOf { it.km } >= PRIOR_KM }
+        val slowest = driven.indexOfFirst { it }.coerceAtLeast(0)
         val bands = DoubleArray(BANDS) { k ->
-            val prior = base + drag * centre(k) * centre(k)
+            val at = centre(maxOf(k, slowest))
+            val prior = base + drag * at * at
             (measured[k].sumOf { it.kwh } + prior / 100.0 * PRIOR_KM) /
                 (measured[k].sumOf { it.km } + PRIOR_KM) * 100.0
         }
-        return Curve(townCost, highway, bands, drag)
+        // Past the cheapest open-road speed, going faster never costs less. A history that reads
+        // 75 cheaper than 65 is noise, and a dial built on it would reward speeding up.
+        val cheapest = bands.indices.minBy { bands[it] }
+        for (k in cheapest + 1 until BANDS) bands[k] = maxOf(bands[k], bands[k - 1])
+        return Curve(townCost, highway, bands, drag, driven)
     }
 
     private fun pooled(s: List<Stretch>): Double? {

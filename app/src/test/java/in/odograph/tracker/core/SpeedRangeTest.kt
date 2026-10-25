@@ -145,6 +145,59 @@ class SpeedRangeTest {
         assertThat(c.kwhPer100KmAt(115.0)).isLessThan(25.0)
     }
 
+    /**
+     * On the real history 75 km/h read a little cheaper than 65. Shown as it is, a dial would
+     * reward speeding up from 65 to 75, which is noise in the history and never true of the car.
+     */
+    @Test
+    fun `past the cheapest open-road speed, going faster never shows more range`() {
+        val c = SpeedRange.learn(
+            history(
+                Triple(30.0, 14.5, 200.0), Triple(55.0, 14.0, 200.0), Triple(65.0, 15.0, 200.0),
+                Triple(75.0, 14.2, 200.0), Triple(105.0, 18.0, 200.0)
+            )
+        )!!
+
+        assertThat(c.kwhPer100KmAt(75.0)).isGreaterThanOrEqualTo(c.kwhPer100KmAt(65.0))
+        (55..140).zipWithNext().forEach { (a, b) ->
+            assertThat(c.kwhPer100KmAt(b.toDouble())).`as`("$a -> $b km/h")
+                .isGreaterThanOrEqualTo(c.kwhPer100KmAt(a.toDouble()) - 1e-9)
+        }
+    }
+
+    @Test
+    fun `the best is the cheapest speed there is, town or open road`() {
+        val town = SpeedRange.learn(history(Triple(30.0, 13.0, 200.0), Triple(80.0, 15.0, 200.0)))!!
+        val road = SpeedRange.learn(history(Triple(30.0, 15.0, 200.0), Triple(55.0, 13.5, 200.0), Triple(90.0, 16.0, 200.0)))!!
+
+        assertThat(town.bestKwhPer100Km).isCloseTo(13.0, within(0.01))
+        assertThat(road.bestKwhPer100Km).isCloseTo(road.kwhPer100KmAt(55.0), within(1e-9))
+        assertThat(road.bestKwhPer100Km).isLessThan(road.townKwhPer100Km)
+    }
+
+    /** The far end of the dial must be a speed this car has been driven at, not one the curve imagines. */
+    @Test
+    fun `a speed never driven is never the best`() {
+        val c = SpeedRange.learn(
+            history(Triple(28.0, 13.0, 200.0), Triple(80.0, 15.0, 200.0), Triple(105.0, 18.0, 200.0))
+        )!!
+
+        assertThat(c.bestKwhPer100Km).isCloseTo(13.0, within(0.01))
+    }
+
+    /**
+     * Below the slowest open-road speed driven, the fitted curve would keep falling toward a
+     * cost no car has: at fifty-five, cheaper than town, from nothing but two highway bands.
+     */
+    @Test
+    fun `below the slowest open-road speed driven the cost does not fall away`() {
+        val c = SpeedRange.learn(
+            history(Triple(28.0, 13.0, 200.0), Triple(80.0, 15.0, 200.0), Triple(105.0, 18.0, 200.0))
+        )!!
+
+        assertThat(c.kwhPer100KmAt(55.0)).isGreaterThanOrEqualTo(c.kwhPer100KmAt(80.0) - 0.01)
+    }
+
     @Test
     fun `the highway figure is the highways as this car is driven on them`() {
         val c = SpeedRange.learn(

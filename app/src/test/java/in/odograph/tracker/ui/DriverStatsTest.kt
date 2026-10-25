@@ -1,5 +1,6 @@
 package `in`.odograph.tracker.ui
 
+import `in`.odograph.tracker.core.SpeedRange
 import `in`.odograph.tracker.record.TripRecorderService.LiveState
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.Test
@@ -179,6 +180,49 @@ class DriverStatsTest {
             .doesNotContain("KWH USED", "RIDE COST", "KM/KWH", "KM AT FULL", "CLIMB M")
     }
 
+    /** Town at 13 kWh/100 km, open road at 15 and 18: enough history for the dial to show. */
+    private val curve = SpeedRange.learn(
+        List(40) { SpeedRange.Stretch(28.0, 5.0, 0.65) } +
+            List(40) { SpeedRange.Stretch(80.0, 5.0, 0.75) } +
+            List(40) { SpeedRange.Stretch(105.0, 5.0, 0.90) }
+    )!!
+
+    /** The dial is the one range number now; a second one at this drive's rate only competed with it. */
+    @Test
+    fun `the range at this drive's own rate is not shown`() {
+        val labels = secondaryStats(live.copy(liveRangeKm = 250.0)).map { it.label }
+
+        assertThat(labels).doesNotContain("KM THIS DRIVE")
+    }
+
+    /** The car's own estimate left the dial's caption, and rides with the reference figures instead. */
+    @Test
+    fun `with the dial showing, the car's own range is a reference figure`() {
+        val stats = secondaryStats(live.copy(speedCurve = curve, batterySocPercent = 60.0, mgBatteryRangeKm = 214.4))
+
+        assertThat(stats).contains(DriverStat("214", "CAR RANGE"))
+    }
+
+    /** A strip that can carry only so many keeps the figures to plan on over the car's cross-check. */
+    @Test
+    fun `the car's range comes after the town and highway figures`() {
+        val labels = secondaryStats(
+            live.copy(
+                speedCurve = curve, batterySocPercent = 60.0, mgBatteryRangeKm = 214.0,
+                townRangeAtFullKm = 367.0, highwayRangeAtFullKm = 338.0
+            )
+        ).map { it.label }
+
+        assertThat(labels.indexOf("CAR RANGE")).isGreaterThan(labels.indexOf("HWY AT FULL"))
+    }
+
+    @Test
+    fun `without the dial the car's range stays in the range caption, not the strip`() {
+        val labels = secondaryStats(live.copy(batterySocPercent = 60.0, mgBatteryRangeKm = 214.0)).map { it.label }
+
+        assertThat(labels).doesNotContain("CAR RANGE")
+    }
+
     /**
      * One full-pack figure answered for whatever the last ten drives were, and the week's
      * commuting oversold the weekend's highway. Both are given instead, each from its own driving.
@@ -265,7 +309,9 @@ class DriverStatsTest {
             live.copy(
                 speedLimitKmh = 80, tripEnergyKwh = 2.87, tripCostInr = 23.4,
                 batteryMileageKmPerKwh = 6.42, batterySohPercent = 97.5, liveRangeKm = 208.0,
-                batteryRangeAtFullKm = 331.0, elevGainM = 184.0, elevLossM = 142.0
+                batteryRangeAtFullKm = 331.0, townRangeAtFullKm = 367.0, highwayRangeAtFullKm = 338.0,
+                speedCurve = curve, batterySocPercent = 60.0, mgBatteryRangeKm = 214.0,
+                elevGainM = 184.0, elevLossM = 142.0
             )
         ).size
         viewports.forEach { (name, size) ->

@@ -75,6 +75,13 @@ fun rangeReadout(smartKm: Double?, carKm: Double?, atSpeedKmh: Double? = null): 
 }
 
 /**
+ * Whether the range is drawn on the dial rather than as the plain number: once a speed curve has
+ * been learned and the car has given a charge level. See [rangeDial].
+ */
+fun dialShowing(live: TripRecorderService.LiveState): Boolean =
+    live.speedCurve != null && live.batterySocPercent != null
+
+/**
  * The reference stats, most useful to a driver first.
  *
  * Order is the whole point: a viewport that can only carry four of these should carry the four
@@ -108,9 +115,8 @@ fun secondaryStats(live: TripRecorderService.LiveState): List<DriverStat> = buil
     // State of health, high in the order so the cap never drops it — a driver checks it rarely
     // but wants it there when they look. Precise to a decimal; changes over months not minutes.
     live.batterySohPercent?.let { add(DriverStat("%.1f%%".format(it), "BATTERY SOH")) }
-    // The charge read at this drive's own rate. Its scale is the main range figure above it: a
-    // live number well above that is a gentle hour, well below it is a hint to ease off.
-    live.liveRangeKm?.let { add(DriverStat("%.0f".format(it), "KM THIS DRIVE")) }
+    // No second range at this drive's own rate: the dial is the one range number, and two that
+    // disagree on purpose read as one of them being wrong.
     // What a full pack carries in town and on the highway, each learned from its own driving, so
     // a week of commuting cannot oversell the weekend. The single figure only until those exist.
     if (live.townRangeAtFullKm != null) {
@@ -119,6 +125,9 @@ fun secondaryStats(live: TripRecorderService.LiveState): List<DriverStat> = buil
     } else {
         live.batteryRangeAtFullKm?.let { add(DriverStat("%.0f".format(it), "KM AT FULL")) }
     }
+    // The car's own estimate leaves the dial's caption and rides here, as the cross-check it is:
+    // after the figures to plan on, so a strip short of room drops it first.
+    if (dialShowing(live)) live.mgBatteryRangeKm?.let { add(DriverStat("%.0f".format(it), "CAR RANGE")) }
     if (live.elevGainM > 0 || live.elevLossM > 0) {
         add(DriverStat("↑%.0f ↓%.0f".format(live.elevGainM, live.elevLossM), "CLIMB M"))
     }

@@ -237,6 +237,16 @@ object MgFixtures {
      * few drives to quote a range of its own. Each of those renders a different set of the screen's
      * optional readings, and a layout only breaks on the combination nobody thought to look at.
      */
+    /**
+     * A learned speed curve with the shape this car has: town at 13 kWh/100 km, open road at 15
+     * near 80 and 18 near 105. With it on the live state the driving screen draws the range dial.
+     */
+    val SPEED_CURVE: SpeedRange.Curve = SpeedRange.learn(
+        List(40) { SpeedRange.Stretch(28.0, 5.0, 0.65) } +
+            List(40) { SpeedRange.Stretch(80.0, 5.0, 0.75) } +
+            List(40) { SpeedRange.Stretch(105.0, 5.0, 0.90) }
+    )!!
+
     val SCENARIOS: List<Scenario> = listOf(
         Scenario(
             "first poll, nothing known yet",

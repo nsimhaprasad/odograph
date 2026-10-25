@@ -67,7 +67,10 @@ class ScreenshotTest {
         elevLossM = 142.0,
         odoKm = 20_431.0,
         odoDriftKm = 1.8,
-        speedLimitKmh = 80
+        speedLimitKmh = 80,
+        townRangeAtFullKm = 367.0,
+        highwayRangeAtFullKm = 338.0,
+        speedCurve = `in`.odograph.tracker.core.MgFixtures.SPEED_CURVE
     )
 
     private val route = List(140) { i ->
@@ -127,6 +130,32 @@ class ScreenshotTest {
         f.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         assertThat(f.length()).`as`("$name.png should not be empty").isGreaterThan(1_000L)
         println("SHOT ${f.absolutePath} ${w}x$h ${f.length()}b")
+    }
+
+    /** The range dial on the box's own window: 60% charge, as the driver saw it mocked up. */
+    private val dialDrive = liveFull.copy(batterySocPercent = 60.0, speedMps = 28.9f, mgBatteryRangeKm = 214.0)
+
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `range dial at 104 km per hour`() {
+        compose.setContent { DriverScreen(dialDrive, 104f, Direction.ION, paletteFor(Direction.ION, night = true)) }
+        shoot("20-range-dial-104kmh")
+    }
+
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `range dial at 120 km per hour`() {
+        compose.setContent { DriverScreen(dialDrive, 120f, Direction.ION, paletteFor(Direction.ION, night = true)) }
+        shoot("21-range-dial-120kmh")
+    }
+
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `range dial parked`() {
+        compose.setContent {
+            DriverScreen(dialDrive.copy(tripId = -1, speedMps = 0f), 0f, Direction.ION, paletteFor(Direction.ION, night = true))
+        }
+        shoot("22-range-dial-parked")
     }
 
     @Test

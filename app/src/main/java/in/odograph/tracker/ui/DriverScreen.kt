@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -33,8 +35,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -47,8 +55,11 @@ import `in`.odograph.tracker.record.TripRecorderService
 import `in`.odograph.tracker.ui.gauge.Gauge
 import `in`.odograph.tracker.ui.theme.Direction
 import `in`.odograph.tracker.ui.theme.Palette
+import `in`.odograph.tracker.ui.theme.Settings
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * The window this draws into is not fixed. The box supports split screen with a divider the
@@ -105,9 +116,13 @@ fun DriverScreen(
         }
 
         when {
-            aspect < TALL_ASPECT -> TallLayout(live, palette, m, secondary, perRow, gauge)
-            aspect > WIDE_ASPECT -> WideLayout(live, palette, m, secondary, gauge)
-            else -> BalancedLayout(live, palette, m, secondary, perRow, gauge)
+            aspect < TALL_ASPECT -> TallLayout(live, smoothedKmh, palette, m, secondary, perRow, gauge)
+            aspect > WIDE_ASPECT -> WideLayout(live, smoothedKmh, palette, m, secondary, gauge)
+            else -> BalancedLayout(
+                live, smoothedKmh, palette, m, secondary, perRow, gauge,
+                dialRadiusHeroes = if (maxHeight.value >= ROOMY_DIAL_MIN_HEIGHT_DP) DIAL_RADIUS_ROOMY
+                else DIAL_RADIUS_COMPACT
+            )
         }
     }
 }
@@ -138,6 +153,7 @@ private const val WIDE_STRIP_SHARE = 0.55f
 @Composable
 private fun TallLayout(
     live: TripRecorderService.LiveState,
+    speedKmh: Float,
     palette: Palette,
     m: Metrics,
     secondary: List<DriverStat>,
@@ -160,7 +176,7 @@ private fun TallLayout(
             modifier = Modifier.fillMaxWidth().weight(READINGS_SHARE),
             verticalArrangement = Arrangement.SpaceEvenly
         ) {
-            RangePanel(live, palette, m, Modifier.fillMaxWidth())
+            RangePanel(live, speedKmh, palette, m, Modifier.fillMaxWidth(), DIAL_RADIUS_COMPACT)
             TripStats(live, palette, m, Modifier.fillMaxWidth())
             SecondaryStrip(secondary, perRow, palette, m, Modifier.fillMaxWidth())
         }
@@ -171,6 +187,7 @@ private fun TallLayout(
 @Composable
 private fun WideLayout(
     live: TripRecorderService.LiveState,
+    speedKmh: Float,
     palette: Palette,
     m: Metrics,
     secondary: List<DriverStat>,
@@ -182,7 +199,7 @@ private fun WideLayout(
         horizontalArrangement = Arrangement.spacedBy(m.gap)
     ) {
         gauge(Modifier.fillMaxHeight().weight(0.9f))
-        RangePanel(live, palette, m, Modifier.weight(1.8f).padding(end = m.gap))
+        RangePanel(live, speedKmh, palette, m, Modifier.weight(1.8f).padding(end = m.gap), DIAL_RADIUS_COMPACT)
         Stat(formatKm(live.distanceM), "KM   DISTANCE", palette, m, size = m.stat,
             modifier = Modifier.weight(1f))
         Stat(formatHhMm(live.elapsedS), "H:MM   TIME", palette, m, size = m.stat,
@@ -203,11 +220,13 @@ private fun WideLayout(
 @Composable
 private fun BalancedLayout(
     live: TripRecorderService.LiveState,
+    speedKmh: Float,
     palette: Palette,
     m: Metrics,
     secondary: List<DriverStat>,
     perRow: Int,
-    gauge: @Composable (Modifier) -> Unit
+    gauge: @Composable (Modifier) -> Unit,
+    dialRadiusHeroes: Float
 ) {
     Row(
         modifier = Modifier.fillMaxSize().padding(m.pad),
@@ -218,7 +237,7 @@ private fun BalancedLayout(
             modifier = Modifier.weight(1.15f).fillMaxHeight(),
             verticalArrangement = Arrangement.Center
         ) {
-            RangePanel(live, palette, m, Modifier.fillMaxWidth())
+            RangePanel(live, speedKmh, palette, m, Modifier.fillMaxWidth(), dialRadiusHeroes)
             TripStats(live, palette, m, Modifier.fillMaxWidth().padding(top = m.gap))
             SecondaryStrip(secondary, perRow, palette, m, Modifier.fillMaxWidth().padding(top = m.gap))
         }
@@ -334,11 +353,17 @@ private fun ReadStat(
 @Composable
 private fun RangePanel(
     live: TripRecorderService.LiveState,
+    speedKmh: Float,
     palette: Palette,
     m: Metrics,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    dialRadiusHeroes: Float = DIAL_RADIUS_COMPACT
 ) {
     val soc = live.batterySocPercent
+    val ctx = LocalContext.current
+    val capacity = remember { Settings(ctx).batteryCapacityKwh }
+    // Read against the needle's own smoothed speed, so the range moves with the speedometer.
+    val dial = rangeDial(soc, speedKmh.toDouble(), live.tripId >= 0, live.speedCurve, capacity)
     val readout = rangeReadout(live.batteryRangeKm, live.mgBatteryRangeKm, live.rangeAtSpeedKmh)
     if (soc == null && readout == null) return
 
@@ -348,6 +373,40 @@ private fun RangePanel(
         animationSpec = tween(CHARGE_ANIMATION_MS),
         label = "socColor"
     )
+
+    if (dial != null && soc != null) {
+        Column(
+            modifier = modifier
+                .riseIn(0)
+                .defaultMinSize(minHeight = MIN_TOUCH_TARGET_DP.dp)
+                .clickable { TripRecorderService.requestTelematicsRefresh() }
+                .semantics { contentDescription = dialDescription(dial, soc, live.batteryCharging) }
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(m.gap)
+            ) {
+                RangeDialGauge(dial, dialRadiusHeroes, palette, m)
+                // The tip rides under the battery, beside the dial, rather than on a line of its
+                // own: the dial is already taller than the number it replaced, and a split-screen
+                // column has no height to give a sentence that only appears out of the green.
+                Column(verticalArrangement = Arrangement.spacedBy(m.gap / 2)) {
+                    ChargeMeter(soc, live.batteryCharging, stateColor, palette, m)
+                    dial.tip?.let {
+                        Text(
+                            text = it,
+                            color = zoneColor(dial.zone, palette),
+                            fontSize = m.body,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
 
     Row(
         modifier = modifier
@@ -376,6 +435,148 @@ private fun RangePanel(
             ChargeMeter(soc, live.batteryCharging, stateColor, palette, m)
         }
     }
+}
+
+/**
+ * The range on a half-dial: the rim runs from nothing to the best this charge could do, coloured
+ * by how much of that best each part of it is, and the needle sits at the speed being driven.
+ *
+ * The needle is a pointer across the rim rather than a spoke from the centre, so it never crosses
+ * the number it is pointing about. It glides to each new reading as the charge meter's fill does,
+ * which keeps an overtake from flicking it and still follows a change of speed within a second.
+ */
+@Composable
+private fun RangeDialGauge(dial: RangeDial, radiusHeroes: Float, palette: Palette, m: Metrics) {
+    val hero = with(LocalDensity.current) { m.hero.toDp() }
+    val radius = hero * radiusHeroes
+    val stroke = radius * DIAL_STROKE_RADII
+    val width = radius * 2 + stroke
+    // Sized from the radius, so the number always clears the rim whatever size the layout asks for.
+    val number = m.hero * (radiusHeroes * DIAL_NUMBER_RADII)
+    val needle by animateFloatAsState(
+        targetValue = dial.share.toFloat().coerceIn(0f, 1f),
+        animationSpec = tween(CHARGE_ANIMATION_MS),
+        label = "rangeNeedle"
+    )
+    val km by animateFloatAsState(
+        targetValue = dial.km.toFloat(),
+        animationSpec = tween(CHARGE_ANIMATION_MS),
+        label = "rangeKm"
+    )
+    val colour = zoneColor(dial.zone, palette)
+
+    Column(Modifier.width(width)) {
+        Box(Modifier.width(width).height(radius + stroke / 2), contentAlignment = Alignment.BottomCenter) {
+            Canvas(Modifier.matchParentSize()) {
+                val s = stroke.toPx()
+                val r = radius.toPx()
+                val topLeft = Offset(s / 2, s / 2)
+                val arc = Size(r * 2, r * 2)
+                for (i in 0 until DIAL_SEGMENTS) {
+                    val share = (i + 0.5f) / DIAL_SEGMENTS
+                    // The lower half of the dial is faint: a range down there is the charge, not
+                    // the driving, and painting it as loudly would make an ordinary low battery
+                    // look like a warning about speed.
+                    val tint = zoneColor(dialZone(share.toDouble()), palette)
+                        .copy(alpha = if (share >= 0.5f) 0.9f else 0.22f)
+                    drawArc(
+                        color = tint,
+                        startAngle = 180f + 180f * i / DIAL_SEGMENTS,
+                        sweepAngle = 180f / DIAL_SEGMENTS + 0.4f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arc,
+                        style = Stroke(width = s)
+                    )
+                }
+                val centre = Offset(s / 2 + r, s / 2 + r)
+                val a = Math.toRadians(180.0 + 180.0 * needle)
+                fun at(d: Float) = Offset(centre.x + d * cos(a).toFloat(), centre.y + d * sin(a).toFloat())
+                drawLine(
+                    color = palette.numeral,
+                    start = at(r - s * 1.2f),
+                    end = at(r + s * 0.6f),
+                    strokeWidth = s * 0.42f,
+                    cap = StrokeCap.Round
+                )
+            }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(bottom = stroke / 4)
+            ) {
+                Text(
+                    text = "${km.roundToInt()}",
+                    color = colour,
+                    fontSize = number,
+                    lineHeight = number * 1.05f,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Clip
+                )
+                Text(
+                    text = dial.label,
+                    color = palette.label,
+                    fontSize = m.label,
+                    letterSpacing = 1.1.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Row(Modifier.width(width)) {
+            Text("0", color = palette.label, fontSize = m.label, maxLines = 1)
+            Spacer(Modifier.weight(1f))
+            Text(
+                "BEST ${dial.bestKm.roundToInt()}",
+                color = palette.label,
+                fontSize = m.label,
+                letterSpacing = 1.1.sp,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+/**
+ * The dial's radius, in multiples of the hero type size.
+ *
+ * Type is scaled from the shorter side and capped, so on a tall window — the box's own 726dp — the
+ * readings leave height unused, and the dial takes it. Everywhere else (a split screen, a 360dp
+ * strip) there is none to take: the dial is held to about the height of the plain number it
+ * replaced, which is what keeps the full set of readings on the glass.
+ */
+private const val DIAL_RADIUS_ROOMY = 1.7f
+private const val DIAL_RADIUS_COMPACT = 1.1f
+
+/** A window at least this tall, dp, has the height for the roomy dial. */
+private const val ROOMY_DIAL_MIN_HEIGHT_DP = 600f
+
+/** The rim's thickness, as a share of the radius. */
+private const val DIAL_STROKE_RADII = 0.13f
+
+/** The number inside the dial, as a share of the radius, so it clears the rim and the needle. */
+private const val DIAL_NUMBER_RADII = 0.5f
+
+/** Pieces the rim is painted in; enough that the colour bands read as smooth. */
+private const val DIAL_SEGMENTS = 50
+
+/** Zone to colour, from the palette's state tokens like [socColor]. */
+internal fun zoneColor(zone: DialZone, palette: Palette): Color = when (zone) {
+    DialZone.GOOD -> palette.good
+    DialZone.CAUTION -> palette.caution
+    DialZone.POOR -> palette.warn
+}
+
+/** What a screen reader announces for the dial. */
+private fun dialDescription(dial: RangeDial, socPercent: Double, charging: Boolean?): String = buildString {
+    append("Range ${dial.km.roundToInt()} kilometres, ")
+    append(dial.label.removePrefix("KM ").lowercase()).append(". ")
+    append("Best ${dial.bestKm.roundToInt()}. ")
+    dial.tip?.let { append(it).append(". ") }
+    append("Battery ${socPercent.roundToInt()} percent")
+    if (charging == true) append(", charging")
+    append(". Tap to refresh from the car.")
 }
 
 /** The battery fill, its percentage, and the bolt that marks a charger being plugged in. */
