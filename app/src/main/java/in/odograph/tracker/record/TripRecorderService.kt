@@ -275,7 +275,7 @@ class TripRecorderService : Service() {
          * Bumped when a new correction is added, which reruns the pass over drives an earlier
          * revision already visited.
          */
-        private const val REPAIR_REVISION = 11
+        private const val REPAIR_REVISION = 12
 
         /**
          * The revision the track repairs reached: top speeds, stitched fragments, impossible
@@ -724,6 +724,9 @@ class TripRecorderService : Service() {
                 // Charges booked as two because the car stopped charging for a moment and started
                 // again where it stood — the 1 Nov 2026 fast charge, billed ₹617 for ₹437. Then the
                 // drives are priced again, since the fills they are priced from have changed.
+                // Revision 11 ran this and joined nothing: the second half's first frame is stamped
+                // a moment after its session opened, and the reading was looked for before it. 12
+                // runs the corrected join again; joining is idempotent.
                 if (settings.repairRevision in FRAGMENT_REPAIR_REVISION until REPAIR_REVISION) {
                     val joined = runCatching {
                         TripRepair.joinInterruptedCharges(

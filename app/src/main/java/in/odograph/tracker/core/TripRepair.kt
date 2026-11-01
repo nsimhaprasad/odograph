@@ -454,10 +454,17 @@ object TripRepair {
         val ended = a.endTime ?: return false
         if (b.startTime < ended || b.startTime - ended > BatteryMath.CHARGE_REJOIN_GAP_MS) return false
         val before = dao.carOdoKmAt(ended) ?: return false
-        // Read after the first ended, so a frame from before cannot stand in for the second.
-        val after = dao.carOdoKmBetween(ended, b.startTime) ?: return false
+        // Where the second charge began: its first reading, which may be stamped a moment after
+        // the session opened (a frame takes the fix's time, rounded to the second; the session
+        // the poll's). The car does not move while it charges, so any reading in it will do; one
+        // from just after the first ended might be the start of a drive back to the charger.
+        val from = maxOf(ended + 1, b.startTime - FRAME_STAMP_SLACK_MS)
+        val after = dao.firstCarOdoKmIn(from, b.endTime ?: b.startTime) ?: return false
         return kotlin.math.abs(after - before) < BatteryMath.CHARGE_REJOIN_MAX_MOVED_KM
     }
+
+    /** How far a frame's time may sit from the poll that wrote it. */
+    private const val FRAME_STAMP_SLACK_MS = 60_000L
 
     private fun joined(
         a: ChargeEventEntity, b: ChargeEventEntity, capacityKwh: Double, homeRateInr: Double, outsideRateInr: Double

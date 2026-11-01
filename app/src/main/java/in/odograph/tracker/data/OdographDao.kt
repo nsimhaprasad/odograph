@@ -259,12 +259,12 @@ interface OdographDao {
     @Query("SELECT odometerKm FROM battery WHERE odometerKm IS NOT NULL AND t <= :t ORDER BY t DESC LIMIT 1")
     fun carOdoKmAt(t: Long): Double?
 
-    /** The last odometer the car quoted after [after] and up to [upTo], km; null when none did. */
+    /** The first odometer the car quoted from [from] up to [upTo], km; null when none did. */
     @Query(
-        """SELECT odometerKm FROM battery WHERE odometerKm IS NOT NULL AND t > :after AND t <= :upTo
-           ORDER BY t DESC LIMIT 1"""
+        """SELECT odometerKm FROM battery WHERE odometerKm IS NOT NULL AND t >= :from AND t <= :upTo
+           ORDER BY t ASC LIMIT 1"""
     )
-    fun carOdoKmBetween(after: Long, upTo: Long): Double?
+    fun firstCarOdoKmIn(from: Long, upTo: Long): Double?
 
     /**
      * Records what the driver actually paid for a (closed) session — a tariff with GST added on

@@ -86,6 +86,40 @@ class TripRepairChargeJoinTest {
         assertThat(s.samplesTotal).isEqualTo(8)
     }
 
+    /**
+     * The timestamps exactly as the box holds them. A frame takes its time from the GPS fix,
+     * rounded to the second, and the session from the poll, so the second half's first frame
+     * (08:34:38.000) lands 58 ms after the session it opened (08:34:37.942). Build 89 looked for
+     * a reading up to the session's start, found none, and left the pair apart.
+     */
+    @Test
+    fun `the second half's first frame may be stamped just after the session it opened`() {
+        val first = dao.insertChargeEvent(
+            ChargeEventEntity(
+                startTime = 1_793_500_862_151L, endTime = 1_793_501_537_000L, startSoc = 51.0, endSoc = 83.0,
+                energyKwh = 16.51, peakPowerKw = 53.3, samplesTotal = 6, samplesAbove = 6,
+                enteredBillInr = 437.0, kind = ChargeKind.FAST.ordinal, costInr = 437.0, placeId = 12
+            )
+        )
+        dao.insertChargeEvent(
+            ChargeEventEntity(
+                startTime = 1_793_502_277_942L, endTime = 1_793_502_807_653L, startSoc = 83.0, endSoc = 97.0,
+                energyKwh = 7.22, peakPowerKw = 26.9, samplesTotal = 3, samplesAbove = 2,
+                kind = ChargeKind.FAST.ordinal, costInr = 180.5, placeId = 12
+            )
+        )
+        odometer(1_793_501_444_000L, 25_029.6)
+        odometer(1_793_502_278_000L, 25_029.6)
+        // The drive away: the car's first frames after the charge, the odometer moving.
+        odometer(1_793_502_815_000L, 25_029.9)
+
+        assertThat(join()).isEqualTo(1)
+        val s = dao.allChargeEvents().single()
+        assertThat(s.id).isEqualTo(first)
+        assertThat(s.endSoc).isEqualTo(97.0)
+        assertThat(s.costInr).isEqualTo(437.0)
+    }
+
     /** Neither half priced by hand: the whole is priced at the rate its kind buys, once. */
     @Test
     fun `an unpriced pair is priced as one charge`() {
@@ -108,6 +142,22 @@ class TripRepairChargeJoinTest {
 
         assertThat(join()).isEqualTo(0)
         assertThat(dao.allChargeEvents()).hasSize(2)
+    }
+
+    /**
+     * The car pulled away just after the first charge, came back to the charger, and plugged in
+     * again. The reading that matters is the one where the second charge began, not the first
+     * reading after the first one ended, which is only the start of the drive.
+     */
+    @Test
+    fun `a drive between the two is read where the second charge began`() {
+        fill(at0811, at0822, 51.0, 83.0, cost = 437.0, bill = 437.0)
+        fill(at0834, at0843, 76.0, 97.0, cost = 180.5)
+        odometer(at0822, 21_212.0)
+        odometer(at0822 + 30_000L, 21_212.3)
+        odometer(at0834 + 1_000L, 21_230.0)
+
+        assertThat(join()).isEqualTo(0)
     }
 
     /** No frame carried the odometer, so nothing says the car stayed put. */
