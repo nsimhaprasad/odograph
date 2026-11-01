@@ -53,9 +53,18 @@ class ChargeLedger(
         data class Opened(val event: ChargeEventEntity) : Change
         /** A session closed and was priced; a fast one may be worth correcting with the real bill. */
         data class Closed(val event: ChargeEventEntity) : Change
+        /** A charge that stopped and started again where it was carries on as the same session. */
+        data class Resumed(val event: ChargeEventEntity) : Change
     }
 
-    fun observe(charging: Boolean?, socPercent: Double?, powerKw: Double?, now: Long, lastKnownSoc: Double? = null): Change {
+    fun observe(
+        charging: Boolean?,
+        socPercent: Double?,
+        powerKw: Double?,
+        now: Long,
+        lastKnownSoc: Double? = null,
+        odometerKm: Double? = null
+    ): Change {
         var open = dao.openChargeEvent()
         val sampleAbove = powerKw != null && powerKw >= BatteryMath.FAST_CHARGE_KW
 
@@ -69,6 +78,12 @@ class ChargeLedger(
 
         if (charging == true) {
             if (open == null) {
+                resumable(now, odometerKm)?.let { last ->
+                    dao.reopenChargeEvent(last.id)
+                    // Open again, so this frame advances it like any other charging frame.
+                    observe(charging, socPercent, powerKw, now, lastKnownSoc, odometerKm)
+                    return Change.Resumed(dao.chargeEventById(last.id) ?: last)
+                }
                 // Anchor the start to the last charge level actually recorded, not to whatever the
                 // SOC had climbed to by the time the box woke. The box sleeps between trips, so a
                 // charge begun at 51% is first seen at 90%: the pre-wake 51 -> 90 is real charge and
@@ -113,9 +128,9 @@ class ChargeLedger(
             return Change.None
         }
 
-        // The car now says it is not charging. That is the authoritative end of the session; a
-        // brief AC pause reads as a split session, which is harmless (both splits are slow). If
-        // there was no open session it is a nop.
+        // The car now says it is not charging. That ends the session for now; if charging picks up
+        // again before the car has moved, [resumable] carries the same session on. If there was
+        // no open session it is a nop.
         if (open != null) return close(open, now, socPercent)
         return Change.None
     }
@@ -238,6 +253,28 @@ class ChargeLedger(
             else entered ?: row.energyKwh * homeRateInr
         )
         dao.closeChargeEvent(id, kind, cost)
+    }
+
+    /**
+     * The session a charge starting [now] is really the rest of, or null when it is a charge of
+     * its own.
+     *
+     * The box closes a session the moment the car stops saying it is charging, and the car says
+     * that for reasons that are not the end of a charge: the driver getting in, a charger pausing,
+     * a session the station restarts. The 1 Nov 2026 fast charge was booked as two, and the bill
+     * entered for the first half priced only that half while the second was charged again at the
+     * default rate. What makes it one charge is that the car never moved, and the car's own
+     * odometer is the evidence: the same reading now as when the last session ended, a little
+     * while ago. Without that evidence the two stay apart, as they always have.
+     */
+    private fun resumable(now: Long, odometerKm: Double?): ChargeEventEntity? {
+        if (odometerKm == null) return null
+        val last = dao.latestChargeEvent() ?: return null
+        if (last.kind == null || last.reconstructed) return null
+        val ended = last.endTime ?: return null
+        if (now - ended > BatteryMath.CHARGE_REJOIN_GAP_MS) return null
+        val then = dao.carOdoKmAt(ended) ?: return null
+        return last.takeIf { kotlin.math.abs(odometerKm - then) < BatteryMath.CHARGE_REJOIN_MAX_MOVED_KM }
     }
 
     private fun isStale(open: ChargeEventEntity, now: Long): Boolean =

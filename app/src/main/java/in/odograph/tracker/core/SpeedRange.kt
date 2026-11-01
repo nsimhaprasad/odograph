@@ -67,6 +67,15 @@ object SpeedRange {
     /** Shortest window the speed being driven is read from, milliseconds. */
     const val MIN_RECENT_MS = 4 * 60_000L
 
+    /** How far a drive must have gone before its own conditions move the range, km. */
+    const val TODAY_MIN_KM = 10.0
+
+    /** How many kilometres of an ordinary day the drive's own figure is blended with. */
+    const val TODAY_PRIOR_KM = 20.0
+
+    /** The most today's conditions move the range, as a share either way. */
+    const val TODAY_MAX_SHIFT = 0.20
+
     private const val BAND_KMH = 10.0
 
     /** Bands from [TOWN_MAX_KMH] upward; the last is everything from 120 up. */
@@ -218,6 +227,29 @@ object SpeedRange {
         val sxy = points.sumOf { (v, cost, km) -> km * (v * v - xBar) * (cost - yBar) }
         val drag = (sxy / sxx).coerceAtLeast(0.0)
         return (yBar - drag * xBar) to drag
+    }
+
+    /**
+     * How far today's conditions move the range: 1 for an ordinary day, below it when this drive
+     * is costing more than the history says its speeds cost, above it when less.
+     *
+     * The curve knows what this car costs at a speed, not what it costs today: air conditioning on
+     * full, a car full of people, rain, a ghat climb. The drive in progress does know, so once it
+     * has [TODAY_MIN_KM] behind it what it has used on the car's own counter is set against what
+     * the curve expected at the speeds it was driven at. Blended with [TODAY_PRIOR_KM] of an
+     * ordinary day, so ten kilometres up a hill cannot speak for the rest of the day, and held to
+     * [TODAY_MAX_SHIFT] either way. Never this drive's own average, which jumps on every climb and
+     * descent and would set the dial chasing the road.
+     */
+    fun todayFactor(drive: List<Stretch>, curve: Curve): Double {
+        val km = drive.sumOf { it.km }
+        if (km < TODAY_MIN_KM) return 1.0
+        val used = drive.sumOf { it.kwh }
+        val expected = drive.sumOf { it.km * curve.kwhPer100KmAt(it.speedKmh) / 100.0 }
+        if (used <= 0.0 || expected <= 0.0) return 1.0
+        val ordinary = TODAY_PRIOR_KM * expected / km
+        val costs = (used + ordinary) / (expected + ordinary)
+        return (1.0 / costs).coerceIn(1.0 - TODAY_MAX_SHIFT, 1.0 + TODAY_MAX_SHIFT)
     }
 
     /**

@@ -112,4 +112,66 @@ class RangeDialTest {
         assertThat(d.zone).isNotEqualTo(DialZone.GOOD)
         assertThat(d.tip).isNull()
     }
+
+    // ---------------------------------------------------------------- today
+
+    /** A heavy day takes the same share off every speed, so the needle stays where it was. */
+    @Test
+    fun `a heavy day brings the whole dial down`() {
+        val usual = rangeDial(60.0, 104.0, driving = true, curve = curve, capacityKwh = capacity)!!
+        val heavy = rangeDial(60.0, 104.0, driving = true, curve = curve, capacityKwh = capacity, todayFactor = 0.9)!!
+
+        assertThat(heavy.km).isCloseTo(usual.km * 0.9, within(1e-9))
+        assertThat(heavy.bestKm).isCloseTo(usual.bestKm * 0.9, within(1e-9))
+        assertThat(heavy.share).isCloseTo(usual.share, within(1e-9))
+    }
+
+    @Test
+    fun `today is named only when it moves the range noticeably`() {
+        assertThat(todayNote(1.0)).isNull()
+        assertThat(todayNote(0.98)).isNull()
+        assertThat(todayNote(0.92)).isEqualTo("TODAY \u22128%")
+        assertThat(todayNote(1.06)).isEqualTo("TODAY +6%")
+    }
+
+    // ---------------------------------------------------------------- on this charge
+
+    /**
+     * Asked for on 1 Nov 2026: in town, what taking the highway now would leave, at the two
+     * speeds the highway is driven at.
+     */
+    @Test
+    fun `on this charge, town and the two highway speeds`() {
+        val rows = planRows(60.0, 30.0, driving = true, curve = curve, capacityKwh = capacity)
+
+        assertThat(rows.map { it.label }).containsExactly("Town", "At 80 km/h", "At 100 km/h")
+        assertThat(rows[0].km).isCloseTo(km(curve.townKwhPer100Km), within(0.01))
+        assertThat(rows[1].km).isCloseTo(km(curve.kwhPer100KmAt(80.0)), within(0.01))
+        assertThat(rows[2].km).isCloseTo(km(curve.kwhPer100KmAt(100.0)), within(0.01))
+    }
+
+    @Test
+    fun `the row nearest the speed being driven is the one lit`() {
+        fun lit(kmh: Double, driving: Boolean = true) =
+            planRows(60.0, kmh, driving, curve, capacity).single { it.current }.label
+
+        assertThat(lit(0.0, driving = false)).isEqualTo("Town")
+        assertThat(lit(35.0)).isEqualTo("Town")
+        assertThat(lit(78.0)).isEqualTo("At 80 km/h")
+        assertThat(lit(104.0)).isEqualTo("At 100 km/h")
+    }
+
+    @Test
+    fun `today moves the rows as it moves the dial`() {
+        val usual = planRows(60.0, 30.0, driving = true, curve = curve, capacityKwh = capacity)
+        val heavy = planRows(60.0, 30.0, driving = true, curve = curve, capacityKwh = capacity, todayFactor = 0.9)
+
+        heavy.zip(usual).forEach { (h, u) -> assertThat(h.km).isCloseTo(u.km * 0.9, within(1e-9)) }
+    }
+
+    @Test
+    fun `with no curve or no charge reading there are no rows`() {
+        assertThat(planRows(60.0, 30.0, driving = true, curve = null, capacityKwh = capacity)).isEmpty()
+        assertThat(planRows(null, 30.0, driving = true, curve = curve, capacityKwh = capacity)).isEmpty()
+    }
 }

@@ -60,7 +60,9 @@ object LiveRangeReadout {
          * The highway speed both predictions are quoted at, km/h; null when they are the town
          * figure (parked, in traffic, or no curve yet).
          */
-        val atSpeedKmh: Double? = null
+        val atSpeedKmh: Double? = null,
+        /** How far today's conditions move the range; 1 parked, early in a drive, or without a curve. */
+        val todayFactor: Double = 1.0
     )
 
     /**
@@ -95,18 +97,23 @@ object LiveRangeReadout {
         if (curve != null) {
             // Town until the drive has shown it is out of town. Below the town line the cost is
             // traffic and air conditioning, not speed, so a crawl and a clear run quote the same.
-            val speed = if (tripId >= 0) SpeedRange.recentSpeedKmh(dao.batteryRangeFor(tripId)) else null
+            val frames = if (tripId >= 0) dao.batteryRangeFor(tripId) else emptyList()
+            val speed = if (tripId >= 0) SpeedRange.recentSpeedKmh(frames) else null
             val atSpeed = speed?.takeIf { it >= SpeedRange.TOWN_MAX_KMH }
             val cost = curve.kwhPer100KmAt(atSpeed ?: 0.0)
+            // What the history says, moved by what this drive says about today. The figures at full
+            // are left as the car usually is: they are for planning the next drive, not this one.
+            val today = SpeedRange.todayFactor(SpeedRange.stretches(frames), curve)
             return Readout(
                 kmPerKwh = kmPerKwh,
                 rangeAtFullKm = BatteryMath.rangeAtFullKwh(capacityKwh, cost),
-                smartRangeKm = BatteryMath.rangeAtSocKwh(capacityKwh, soc, cost),
+                smartRangeKm = BatteryMath.rangeAtSocKwh(capacityKwh, soc, cost) * today,
                 liveRangeKm = liveRange,
                 tripCostInr = tripCost,
                 townAtFullKm = BatteryMath.rangeAtFullKwh(capacityKwh, curve.townKwhPer100Km),
                 highwayAtFullKm = curve.highwayKwhPer100Km?.let { BatteryMath.rangeAtFullKwh(capacityKwh, it) },
-                atSpeedKmh = atSpeed
+                atSpeedKmh = atSpeed,
+                todayFactor = today
             )
         }
 

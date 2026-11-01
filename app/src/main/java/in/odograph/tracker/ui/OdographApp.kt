@@ -21,6 +21,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -219,7 +220,10 @@ fun OdographApp() {
                 if (detailed) {
                     DetailScreen(live, smoothed, route, slowestKmMps, showTiles, direction, palette)
                 } else {
-                    DriverScreen(live, smoothed, direction, palette)
+                    // The battery's ions and the charging pulse run here, on the car's screen only.
+                    CompositionLocalProvider(LocalAmbientMotion provides true) {
+                        DriverScreen(live, smoothed, direction, palette)
+                    }
                 }
             Tab.TRIPS -> TripListScreen(showTiles, palette)
             Tab.ROUTES -> RoutesScreen(palette)

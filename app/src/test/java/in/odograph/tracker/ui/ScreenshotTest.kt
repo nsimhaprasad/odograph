@@ -434,6 +434,52 @@ class ScreenshotTest {
         shoot("12-routes")
     }
 
+    /** Layout A on the face the driver uses, as approved on 1 Nov 2026: in town at 94%. */
+    private val audiTown = liveFull.copy(
+        batterySocPercent = 94.0, speedMps = 9.7f, distanceM = 6_400.0, elapsedS = 1_100, movingS = 900,
+        maxSpeedMps = 16.1f, speedLimitKmh = 50, tripEnergyKwh = 0.93, tripCostInr = 7.4,
+        batteryMileageKmPerKwh = 6.9, odoKm = 21_212.0, odoDriftKm = 0.3, mgBatteryRangeKm = 301.0,
+        exteriorTempC = 28, batterySohPercent = 98.3
+    )
+
+    private fun audi(live: TripRecorderService.LiveState, kmh: Float, name: String, night: Boolean = true) {
+        compose.setContent { DriverScreen(live, kmh, Direction.AUDI, paletteFor(Direction.AUDI, night)) }
+        shoot(name)
+    }
+
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `audi grid in town`() = audi(audiTown, 35f, "60-audi-grid-town")
+
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `audi grid at 101`() = audi(audiTown.copy(speedMps = 28f, maxSpeedMps = 29f, speedLimitKmh = 100), 101f, "61-audi-grid-101")
+
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `audi grid charging`() =
+        audi(audiTown.copy(tripId = -1, speedMps = 0f, batterySocPercent = 62.0, batteryCharging = true), 0f, "62-audi-grid-charging")
+
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `audi grid on a heavy day`() = audi(audiTown.copy(todayRangeFactor = 0.9), 35f, "63-audi-grid-heavy-day")
+
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `audi grid by day`() = audi(audiTown, 35f, "64-audi-grid-day", night = false)
+
+    @Test
+    @Config(qualifiers = "w640dp-h360dp-land")
+    fun `audi grid on a 1280x720 head unit`() = audi(audiTown, 35f, "65-audi-grid-640x360")
+
+    @Test
+    @Config(qualifiers = "w645dp-h726dp")
+    fun `audi grid in the vertical split`() = audi(audiTown, 35f, "66-audi-grid-vertical")
+
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `audi grid low charge`() = audi(audiTown.copy(batterySocPercent = 18.0), 35f, "67-audi-grid-low")
+
     // The box is 1920x1080 at 238 dpi, so its full window is 1291 x 726 dp and its split-screen
     // divider can put Odograph in anything down to a quarter of that height.
     @Test

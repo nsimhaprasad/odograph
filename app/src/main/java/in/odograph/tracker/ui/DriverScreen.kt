@@ -11,8 +11,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -45,6 +43,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
@@ -101,8 +102,13 @@ fun DriverScreen(
             aspect > WIDE_ASPECT -> WIDE_STRIP_SHARE
             else -> BALANCED_COLUMN_SHARE
         }
-        val perRow = secondaryPerRow(m.spec, stripWidth)
         val secondary = secondaryStats(live).take(secondaryCapacity(m.spec, stripWidth))
+        // The grid under the range, for the column and the ordinary arrangement. Values a step
+        // down on a compact window, where a stat-sized number would not fit four to a row.
+        val gridWidth = (maxWidth.value - 2 * m.spec.padDp) * if (aspect < TALL_ASPECT) 1f else BALANCED_COLUMN_SHARE
+        val gridValueSp = if (m.compact) m.spec.readSp else m.spec.statSp
+        val columns = gridColumns(m.spec, gridWidth, gridValueSp)
+        val grid = gridSections(live, m.spec, columns)
 
         val gauge: @Composable (Modifier) -> Unit = { mod ->
             Gauge(
@@ -116,10 +122,10 @@ fun DriverScreen(
         }
 
         when {
-            aspect < TALL_ASPECT -> TallLayout(live, smoothedKmh, palette, m, secondary, perRow, gauge)
+            aspect < TALL_ASPECT -> TallLayout(live, smoothedKmh, palette, m, grid, columns, gauge)
             aspect > WIDE_ASPECT -> WideLayout(live, smoothedKmh, palette, m, secondary, gauge)
             else -> BalancedLayout(
-                live, smoothedKmh, palette, m, secondary, perRow, gauge,
+                live, smoothedKmh, palette, m, grid, columns, gauge,
                 dialRadiusHeroes = if (maxHeight.value >= ROOMY_DIAL_MIN_HEIGHT_DP) DIAL_RADIUS_ROOMY
                 else DIAL_RADIUS_COMPACT
             )
@@ -156,8 +162,8 @@ private fun TallLayout(
     speedKmh: Float,
     palette: Palette,
     m: Metrics,
-    secondary: List<DriverStat>,
-    perRow: Int,
+    grid: List<GridSection>,
+    columns: Int,
     gauge: @Composable (Modifier) -> Unit
 ) {
     Column(
@@ -176,9 +182,10 @@ private fun TallLayout(
             modifier = Modifier.fillMaxWidth().weight(READINGS_SHARE),
             verticalArrangement = Arrangement.SpaceEvenly
         ) {
-            RangePanel(live, speedKmh, palette, m, Modifier.fillMaxWidth(), DIAL_RADIUS_COMPACT)
-            TripStats(live, palette, m, Modifier.fillMaxWidth())
-            SecondaryStrip(secondary, perRow, palette, m, Modifier.fillMaxWidth())
+            RangePanel(
+                live, speedKmh, palette, m, Modifier.fillMaxWidth(), DIAL_RADIUS_COMPACT, showPlan = !m.compact
+            )
+            ReadingsGrid(grid, columns, palette, m, Modifier.fillMaxWidth())
         }
     }
 }
@@ -223,8 +230,8 @@ private fun BalancedLayout(
     speedKmh: Float,
     palette: Palette,
     m: Metrics,
-    secondary: List<DriverStat>,
-    perRow: Int,
+    grid: List<GridSection>,
+    columns: Int,
     gauge: @Composable (Modifier) -> Unit,
     dialRadiusHeroes: Float
 ) {
@@ -237,71 +244,92 @@ private fun BalancedLayout(
             modifier = Modifier.weight(1.15f).fillMaxHeight(),
             verticalArrangement = Arrangement.Center
         ) {
-            RangePanel(live, speedKmh, palette, m, Modifier.fillMaxWidth(), dialRadiusHeroes)
-            TripStats(live, palette, m, Modifier.fillMaxWidth().padding(top = m.gap))
-            SecondaryStrip(secondary, perRow, palette, m, Modifier.fillMaxWidth().padding(top = m.gap))
-        }
-    }
-}
-
-/**
- * Distance, time and the odometer: the trip's own account of itself.
- *
- * One rank below the charge, because none of it changes what the driver does in the next minute.
- */
-@Composable
-private fun TripStats(
-    live: TripRecorderService.LiveState,
-    palette: Palette,
-    m: Metrics,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier.riseIn(70),
-        horizontalArrangement = Arrangement.spacedBy(m.gap),
-        verticalAlignment = Alignment.Bottom
-    ) {
-        Stat(formatKm(live.distanceM), "KM   DISTANCE", palette, m, size = m.stat,
-            modifier = Modifier.weight(1f))
-        Stat(formatHhMm(live.elapsedS), "H:MM   TIME", palette, m, size = m.stat,
-            modifier = Modifier.weight(1f))
-        live.odoKm?.let {
-            Stat(
-                odoValue(it), odoCaption(live.odoDriftKm), palette, m, size = m.stat,
-                modifier = Modifier.weight(1.4f),
-                contentColor = driftColor(live.odoDriftKm, palette)
+            RangePanel(
+                live, speedKmh, palette, m, Modifier.fillMaxWidth(), dialRadiusHeroes, showPlan = !m.compact
             )
+            ReadingsGrid(grid, columns, palette, m, Modifier.fillMaxWidth().padding(top = m.gap))
         }
     }
 }
 
 /**
- * The reference stats, laid out so they wrap instead of running off the edge.
+ * The readings under the range, on one grid: every number starts on one of [columns] lines, so
+ * the rows read down as well as across. Each group has its name over a hairline, as approved on
+ * 1 Nov 2026 (layout A); the smallest windows drop the names and keep the numbers.
  *
- * [FlowRow] is the load-bearing choice. The previous screen put every optional stat into a plain
- * [Row], which silently clipped whatever did not fit — on a 640dp panel the last two entries were
- * cut mid-word and the two after that never drew at all, so the screen quietly lied about how
- * much it was showing. A wrap cannot do that: the worst case is a second line.
+ * Fixed columns rather than a wrap. The wrap this replaced gave every reading its own natural
+ * width, so no two rows began in the same place; a row short of readings now leaves its columns
+ * empty instead of spreading out.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SecondaryStrip(
-    stats: List<DriverStat>,
-    perRow: Int,
+private fun ReadingsGrid(
+    sections: List<GridSection>,
+    columns: Int,
     palette: Palette,
     m: Metrics,
     modifier: Modifier = Modifier
 ) {
-    if (stats.isEmpty()) return
-    FlowRow(
-        modifier = modifier.riseIn(140),
-        horizontalArrangement = Arrangement.spacedBy(m.gap),
-        verticalArrangement = Arrangement.spacedBy(m.gap / 2),
-        maxItemsInEachRow = perRow
-    ) {
-        stats.forEach { ReadStat(it, palette, m) }
+    if (sections.isEmpty()) return
+    val valueSize = if (m.compact) m.read else m.stat
+    val titled = !m.veryCompact
+    Column(modifier.riseIn(70), verticalArrangement = Arrangement.spacedBy(m.gap / 2)) {
+        sections.forEach { section ->
+            if (titled) {
+                Box(Modifier.fillMaxWidth().padding(top = m.gap / 3).height(1.dp).background(palette.track))
+                Text(
+                    text = section.title,
+                    color = palette.dim,
+                    fontSize = m.label,
+                    letterSpacing = 2.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1
+                )
+            }
+            section.stats.chunked(columns).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(m.gap)) {
+                    row.forEach { GridCell(it, valueSize, palette, m, Modifier.weight(1f)) }
+                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
     }
 }
+
+/** One reading on the grid: the number with its unit beside it, the caption under it. */
+@Composable
+private fun GridCell(stat: DriverStat, valueSize: TextUnit, palette: Palette, m: Metrics, modifier: Modifier) {
+    val unitSize = (valueSize.value * GRID_UNIT_SHARE).coerceAtLeast(m.label.value).sp
+    Column(modifier) {
+        Text(
+            text = buildAnnotatedString {
+                append(stat.value)
+                stat.unit?.let {
+                    withStyle(SpanStyle(fontSize = unitSize, color = palette.dim, fontWeight = FontWeight.Medium)) {
+                        append(" $it")
+                    }
+                }
+            },
+            color = if (stat.warn) palette.warn else palette.numeral,
+            fontSize = valueSize,
+            lineHeight = valueSize * 1.1f,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Clip
+        )
+        Text(
+            text = stat.label,
+            color = palette.label,
+            fontSize = m.label,
+            letterSpacing = 1.1.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/** A unit beside its number, as a share of the number's size: present, never competing. */
+private const val GRID_UNIT_SHARE = 0.45f
 
 /**
  * One reference stat, at a size a driver can actually read.
@@ -357,13 +385,19 @@ private fun RangePanel(
     palette: Palette,
     m: Metrics,
     modifier: Modifier = Modifier,
-    dialRadiusHeroes: Float = DIAL_RADIUS_COMPACT
+    dialRadiusHeroes: Float = DIAL_RADIUS_COMPACT,
+    /** Whether there is room beside the battery for town, 80 and 100 on this charge. */
+    showPlan: Boolean = false
 ) {
     val soc = live.batterySocPercent
     val ctx = LocalContext.current
     val capacity = remember { Settings(ctx).batteryCapacityKwh }
+    val driving = live.tripId >= 0
     // Read against the needle's own smoothed speed, so the range moves with the speedometer.
-    val dial = rangeDial(soc, speedKmh.toDouble(), live.tripId >= 0, live.speedCurve, capacity)
+    val dial = rangeDial(soc, speedKmh.toDouble(), driving, live.speedCurve, capacity, live.todayRangeFactor)
+    val plan = if (showPlan) {
+        planRows(soc, speedKmh.toDouble(), driving, live.speedCurve, capacity, live.todayRangeFactor)
+    } else emptyList()
     val readout = rangeReadout(live.batteryRangeKm, live.mgBatteryRangeKm, live.rangeAtSpeedKmh)
     if (soc == null && readout == null) return
 
@@ -384,15 +418,17 @@ private fun RangePanel(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(m.gap)
+                horizontalArrangement = Arrangement.spacedBy(m.gap * 1.5f)
             ) {
                 RangeDialGauge(dial, dialRadiusHeroes, palette, m)
-                // The tip rides under the battery, beside the dial, rather than on a line of its
-                // own: the dial is already taller than the number it replaced, and a split-screen
-                // column has no height to give a sentence that only appears out of the green.
+                // Under the battery, beside the dial: town, 80 and 100 on this charge where there
+                // is room, which says everything the tip would and more. Where there is not, the
+                // tip, on a line only out of the green — a split-screen column has no height to
+                // give a sentence that is not needed.
                 Column(verticalArrangement = Arrangement.spacedBy(m.gap / 2)) {
                     ChargeMeter(soc, live.batteryCharging, stateColor, palette, m)
-                    dial.tip?.let {
+                    if (plan.isNotEmpty()) PlanTable(plan, todayNote(live.todayRangeFactor), palette, m)
+                    else dial.tip?.let {
                         Text(
                             text = it,
                             color = zoneColor(dial.zone, palette),
@@ -524,7 +560,8 @@ private fun RangeDialGauge(dial: RangeDial, radiusHeroes: Float, palette: Palett
                 )
             }
         }
-        Row(Modifier.width(width)) {
+        // Clear of the rim: at the best the needle lies flat along the dial's base.
+        Row(Modifier.width(width).padding(top = stroke / 2)) {
             Text("0", color = palette.label, fontSize = m.label, maxLines = 1)
             Spacer(Modifier.weight(1f))
             Text(
@@ -579,7 +616,12 @@ private fun dialDescription(dial: RangeDial, socPercent: Double, charging: Boole
     append(". Tap to refresh from the car.")
 }
 
-/** The battery fill, its percentage, and the bolt that marks a charger being plugged in. */
+/**
+ * The charge: its percentage, what it is doing, and the battery itself.
+ *
+ * The percentage leads, in the charge's colour, because it is the number read; the battery under
+ * it is the same fact as a picture, in ten cells (see [CellBattery]).
+ */
 @Composable
 private fun ChargeMeter(
     socPercent: Double,
@@ -588,53 +630,75 @@ private fun ChargeMeter(
     palette: Palette,
     m: Metrics
 ) {
-    val target = (socPercent / 100.0).coerceIn(0.0, 1.0).toFloat()
-    val fill by animateFloatAsState(
-        targetValue = target,
-        animationSpec = tween(CHARGE_ANIMATION_MS),
-        label = "batteryFill"
-    )
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(m.gap / 3)
-        ) {
-            // A capsule on a soft track, filled to the charge level — no hard border and no
-            // terminal nub. The fill is itself a capsule, so a partial charge reads as a pill
-            // sliding along the rail rather than a bar clipped flat against a frame.
-            Box(
-                Modifier
-                    .width(m.gap * BATTERY_WIDTH_GAPS)
-                    .height(m.pad * BATTERY_HEIGHT_PADS)
-                    .clip(RoundedCornerShape(percent = 50))
-                    .background(palette.track)
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(fill)
-                        .clip(RoundedCornerShape(percent = 50))
-                        .background(stateColor)
-                )
-            }
+    Column(verticalArrangement = Arrangement.spacedBy(m.gap / 3)) {
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(m.gap / 2)) {
             Text(
-                text = if (charging == true) "⚡${socPercent.roundToInt()}%" else "${socPercent.roundToInt()}%",
+                text = "${socPercent.roundToInt()}%",
                 color = stateColor,
                 fontSize = m.stat,
-                fontWeight = FontWeight.SemiBold,
+                lineHeight = m.stat * 1.05f,
+                fontWeight = FontWeight.Bold,
                 maxLines = 1
             )
+            Text(
+                text = if (charging == true) "CHARGING" else "BATTERY",
+                color = palette.label,
+                fontSize = m.label,
+                letterSpacing = 1.4.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                modifier = Modifier.padding(bottom = m.gap / 4)
+            )
         }
-        Text(
-            text = if (charging == true) "CHARGING" else "BATTERY",
-            color = palette.label,
-            fontSize = m.label,
-            letterSpacing = 1.1.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1
-        )
+        CellBattery(socPercent, charging == true, stateColor, palette, batteryWidth(m))
     }
 }
+
+/** The battery's width: three hero numerals, so it scales with the screen as the numbers do. */
+@Composable
+private fun batteryWidth(m: Metrics): Dp = with(LocalDensity.current) { m.hero.toDp() } * BATTERY_WIDTH_HEROES
+
+private const val BATTERY_WIDTH_HEROES = 3f
+
+/**
+ * Town, 80 and 100 on this charge, under the battery and as wide as it, so the figures line up
+ * with its end. The row for the speed being driven is lit; the others are there for the choice.
+ * Today's conditions, when they move the range, are named in the heading, so a figure lower than
+ * yesterday's explains itself.
+ */
+@Composable
+private fun PlanTable(rows: List<PlanRow>, note: String?, palette: Palette, m: Metrics) {
+    val width = batteryWidth(m)
+    Column {
+        // The heading may run past the battery's end: today's note is the part worth reading.
+        Text(
+            text = if (note != null) "ON THIS CHARGE  ·  $note" else "ON THIS CHARGE",
+            color = palette.label,
+            fontSize = m.label,
+            letterSpacing = 1.4.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            modifier = Modifier.padding(top = m.gap / 3, bottom = m.gap / 4)
+        )
+        rows.forEach { row ->
+            val tone = if (row.current) palette.numeral else palette.dim
+            Row(Modifier.width(width), verticalAlignment = Alignment.Bottom) {
+                Text(row.label, color = tone, fontSize = m.body, maxLines = 1)
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = "${row.km.roundToInt()} km",
+                    color = tone,
+                    fontSize = m.body * PLAN_VALUE_BODIES,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+/** A figure in the table against its words: the number is what is read. */
+private const val PLAN_VALUE_BODIES = 1.25f
 
 /** How long the fill and the state colour take to settle after a poll. */
 private const val CHARGE_ANIMATION_MS = 900
@@ -670,8 +734,6 @@ private const val ENTRANCE_RISE_DP = 14
 /** Android's minimum comfortable touch target, and a moving car deserves no less. */
 private const val MIN_TOUCH_TARGET_DP = 48
 
-private const val BATTERY_WIDTH_GAPS = 4f
-private const val BATTERY_HEIGHT_PADS = 1.7f
 
 /**
  * Charge state to colour, from the palette's state tokens rather than its accents.

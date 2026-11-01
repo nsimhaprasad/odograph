@@ -15,8 +15,16 @@ import kotlin.math.roundToInt
  * are left doing nothing but layout.
  */
 
-/** A reference reading: real information, but not what a glance at speed is for. */
-data class DriverStat(val value: String, val label: String)
+/**
+ * A reference reading: real information, but not what a glance at speed is for. [unit] rides
+ * beside the number in smaller type ("6.4 km"); [warn] marks a reading that needs a second look.
+ */
+data class DriverStat(
+    val value: String,
+    val label: String,
+    val unit: String? = null,
+    val warn: Boolean = false
+)
 
 /**
  * How the charge reads at a glance. Colour is chosen from this, so it carries no Compose type.
@@ -197,4 +205,94 @@ fun rangeCaption(readout: RangeReadout): String = buildString {
         }
     )
     readout.crossCheckKm?.let { append("  ·  CAR ").append(it.roundToInt()) }
+}
+
+// ------------------------------------------------------------------ the grid on the dial faces
+
+/**
+ * The readings under the range, as the driver approved them on 1 Nov 2026: one grid, every number
+ * starting on one of the same column lines, in two groups — this drive, and the car.
+ *
+ * The screen it replaced set the trip's own row in weighted thirds and the reference figures in a
+ * wrap of their natural widths, so no two rows began in the same place and the panel read as
+ * scattered rather than as a set of instruments. The driver's word for it was "all over".
+ */
+data class GridSection(val title: String, val stats: List<DriverStat>)
+
+/** This drive, most wanted first: a window short of room keeps the front of the list. */
+fun driveGrid(live: TripRecorderService.LiveState): List<DriverStat> = buildList {
+    add(DriverStat(formatKm(live.distanceM), "DISTANCE", "km"))
+    add(DriverStat(formatHhMm(live.elapsedS), "TIME"))
+    // Measured first; the reckoned figure only when nothing measured this drive, and marked.
+    when {
+        live.tripEnergyKwh != null -> add(DriverStat("%.1f".format(live.tripEnergyKwh), "USED", "kWh"))
+        live.estimatedTripEnergyKwh != null ->
+            add(DriverStat("~%.1f".format(live.estimatedTripEnergyKwh), "USED (EST)", "kWh"))
+    }
+    when {
+        live.tripCostInr != null -> add(DriverStat("₹%.0f".format(live.tripCostInr), "COST"))
+        live.estimatedTripCostInr != null ->
+            add(DriverStat("~₹%.0f".format(live.estimatedTripCostInr), "COST (EST)"))
+    }
+    live.batteryMileageKmPerKwh?.let { add(DriverStat("%.1f".format(it), "EFFICIENCY", "km/kWh")) }
+    add(DriverStat(formatHhMm(live.movingS), "MOVING"))
+    add(DriverStat("${mpsToKmh(live.maxSpeedMps).roundToInt()}", "TOP SPEED", "km/h"))
+    if (live.speedLimitKmh > 0) add(DriverStat("${live.speedLimitKmh}", "LIMIT", "km/h"))
+    // Gain as the number, loss in the caption: two numbers side by side would not fit a column.
+    if (live.elevGainM > 0 || live.elevLossM > 0) {
+        add(DriverStat("↑%.0f".format(live.elevGainM), "CLIMB  ·  ↓%.0f".format(live.elevLossM), "m"))
+    }
+}
+
+/**
+ * The car's own figures. The car's range sits here as the cross-check it is once the dial is the
+ * range; without a speed curve the range at full stays, because nothing beside the battery
+ * replaces it.
+ */
+fun carGrid(live: TripRecorderService.LiveState): List<DriverStat> = buildList {
+    live.odoKm?.let {
+        val drift = live.odoDriftKm?.takeIf { d -> abs(d) >= ODO_DRIFT_SHOW_KM }
+        add(
+            DriverStat(
+                value = "%,.0f".format(java.util.Locale.US, it),
+                label = if (drift != null) "ODOMETER  ·  %+.1f".format(drift) else "ODOMETER",
+                unit = "km",
+                warn = drift != null && abs(drift) >= TripRecorderService.ODO_DRIFT_FLAG_KM
+            )
+        )
+    }
+    if (dialShowing(live)) live.mgBatteryRangeKm?.let { add(DriverStat("%.0f".format(it), "CAR SAYS", "km")) }
+    live.exteriorTempC?.let { add(DriverStat("$it°", "OUTSIDE")) }
+    live.batterySohPercent?.let { add(DriverStat("%.1f".format(it), "BATTERY HEALTH", "%")) }
+    if (live.speedCurve == null) {
+        live.batteryRangeAtFullKm?.let { add(DriverStat("%.0f".format(it), "AT FULL", "km")) }
+    }
+}
+
+/**
+ * The widest a grid cell gets, "21,212 km" or "6.4 km/kWh", in multiples of the value's type
+ * size. Measured, not guessed: four columns of this fit the box window's right-hand side.
+ */
+private const val GRID_CELL_WIDTH_FACTOR = 4.0f
+
+/**
+ * How many columns the grid has in [widthDp], with values set at [valueSp]: four where they fit,
+ * fewer in a narrow split, never one, because a single column of numbers reads as a list.
+ */
+fun gridColumns(spec: MetricSpec, widthDp: Float, valueSp: Float): Int =
+    (widthDp / (valueSp * GRID_CELL_WIDTH_FACTOR + spec.gapDp)).toInt().coerceIn(2, 4)
+
+/**
+ * The grid for this window: two rows of the drive and one of the car on the box's own window, the
+ * drive alone on a split or a smaller head unit, one row of it on the smallest. Rows rather than a
+ * scroll or a wrap, because the driving screen is glanced at, never browsed, and a reading that
+ * does not fit is better left off than shrunk.
+ */
+fun gridSections(live: TripRecorderService.LiveState, spec: MetricSpec, columns: Int): List<GridSection> {
+    val driveRows = if (spec.veryCompact) 1 else 2
+    val carRows = if (spec.compact) 0 else 1
+    return listOf(
+        GridSection("THIS DRIVE", driveGrid(live).take(driveRows * columns)),
+        GridSection("THE CAR", carGrid(live).take(carRows * columns))
+    ).filter { it.stats.isNotEmpty() }
 }

@@ -49,11 +49,44 @@ class RangeDialScreenTest {
         compose.onNodeWithText("BEST ${d.bestKm.roundToInt()}").assertExists()
     }
 
+    /** Where there is no room for the rows, out of the green the tip is under the battery. */
     @Test
-    fun `out of the green the tip is under the dial`() {
+    @Config(qualifiers = "w640dp-h360dp-land")
+    fun `on a small window, out of the green the tip is under the dial`() {
         render(driving, 120f)
 
         compose.onNodeWithText(dial(driving, 120.0).tip!!).assertExists()
+    }
+
+    /** Asked for on 1 Nov 2026: in town, what the highway would leave, on this charge. */
+    @Test
+    fun `on the box, town, 80 and 100 on this charge sit under the battery`() {
+        render(driving.copy(speedMps = 9f), 32f)
+        val rows = planRows(60.0, 32.0, driving = true, curve = MgFixtures.SPEED_CURVE, capacityKwh = capacity)
+
+        compose.onNodeWithText("ON THIS CHARGE").assertExists()
+        rows.forEach {
+            compose.onNodeWithText(it.label).assertExists()
+            compose.onNodeWithText("${it.km.roundToInt()} km").assertExists()
+        }
+    }
+
+    /** The rows say what the tip would, so where they show the tip does not. */
+    @Test
+    fun `on the box, the rows stand in for the tip`() {
+        render(driving, 120f)
+
+        compose.onAllNodesWithText(dial(driving, 120.0).tip!!).assertCountEquals(0)
+        compose.onNodeWithText("At 100 km/h").assertExists()
+    }
+
+    @Test
+    fun `a heavy day is named over the rows and taken off the dial`() {
+        val heavy = driving.copy(todayRangeFactor = 0.9)
+        render(heavy, 104f)
+
+        compose.onNodeWithText("ON THIS CHARGE  ·  TODAY \u221210%").assertExists()
+        compose.onNodeWithText("${(dial(driving, 104.0).km * 0.9).roundToInt()}").assertExists()
     }
 
     @Test

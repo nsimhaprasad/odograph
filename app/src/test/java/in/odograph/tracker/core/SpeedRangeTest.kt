@@ -212,6 +212,61 @@ class SpeedRangeTest {
         assertThat(SpeedRange.learn(history(Triple(30.0, 13.0, 200.0)))!!.highwayKwhPer100Km).isNull()
     }
 
+    // ---------------------------------------------------------------- today
+
+    /** Town at 13 kWh/100 km, open road at 15 and 18. */
+    private val usual = SpeedRange.learn(
+        history(Triple(30.0, 13.0, 200.0), Triple(80.0, 15.0, 200.0), Triple(105.0, 18.0, 200.0))
+    )!!
+
+    /** [km] of this drive at [kmh], costing [share] of what the history says that speed costs. */
+    private fun today(km: Double, kmh: Double, share: Double): List<SpeedRange.Stretch> =
+        List((km / 5.0).toInt()) {
+            SpeedRange.Stretch(kmh, 5.0, 5.0 * usual.kwhPer100KmAt(kmh) / 100.0 * share)
+        }
+
+    @Test
+    fun `a drive costing what the history expects leaves the range as it is`() {
+        assertThat(SpeedRange.todayFactor(today(40.0, 80.0, 1.0), usual)).isCloseTo(1.0, within(1e-9))
+    }
+
+    /** Air conditioning on full, a car full of people, a climb: the history cannot know. */
+    @Test
+    fun `a drive costing more than usual brings the range down`() {
+        assertThat(SpeedRange.todayFactor(today(40.0, 80.0, 1.2), usual)).isLessThan(0.95)
+    }
+
+    @Test
+    fun `a drive costing less than usual lifts it`() {
+        assertThat(SpeedRange.todayFactor(today(40.0, 80.0, 0.85), usual)).isGreaterThan(1.05)
+    }
+
+    /** The first few kilometres are a cold start or one hill, not the day. */
+    @Test
+    fun `before ten kilometres today says nothing`() {
+        assertThat(SpeedRange.todayFactor(today(5.0, 80.0, 1.5), usual)).isEqualTo(1.0)
+    }
+
+    @Test
+    fun `just past ten kilometres a heavy start moves the range only part of the way`() {
+        val f = SpeedRange.todayFactor(today(10.0, 80.0, 1.5), usual)
+
+        assertThat(f).isLessThan(1.0).isGreaterThan(1.0 / 1.5 + 0.1)
+    }
+
+    @Test
+    fun `today never moves the range more than a fifth either way`() {
+        assertThat(SpeedRange.todayFactor(today(200.0, 80.0, 2.0), usual)).isEqualTo(0.8)
+        assertThat(SpeedRange.todayFactor(today(200.0, 80.0, 0.4), usual)).isEqualTo(1.2)
+    }
+
+    /** Judged at the speeds actually driven: a fast drive costing what fast costs is an ordinary day. */
+    @Test
+    fun `a fast drive at its usual cost is an ordinary day`() {
+        assertThat(SpeedRange.todayFactor(today(20.0, 30.0, 1.0) + today(40.0, 105.0, 1.0), usual))
+            .isCloseTo(1.0, within(1e-9))
+    }
+
     @Test
     fun `the speed being driven is the last ten minutes on the car's own odometer`() {
         val town = drive(trip = 1, minutes = 20, kmh = 25.0, kwhPer100 = 13.0)

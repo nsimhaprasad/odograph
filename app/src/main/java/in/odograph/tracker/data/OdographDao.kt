@@ -225,6 +225,10 @@ interface OdographDao {
     @Delete
     fun deleteReminder(reminder: PriceReminderEntity)
 
+    /** The session it asked about is gone, so the ask goes with it. */
+    @Query("DELETE FROM price_reminders WHERE eventId = :eventId")
+    fun deleteReminderFor(eventId: Long)
+
     // ---- charge sessions ----
 
     @Insert
@@ -246,6 +250,21 @@ interface OdographDao {
 
     @Query("UPDATE charge_events SET kind = :kind, costInr = :costInr WHERE id = :id")
     fun closeChargeEvent(id: Long, kind: Int, costInr: Double)
+
+    /** Opens a closed session again, for a charge that turned out not to be over. */
+    @Query("UPDATE charge_events SET kind = NULL, costInr = NULL WHERE id = :id")
+    fun reopenChargeEvent(id: Long)
+
+    /** The odometer the car quoted at or before [t], km; null when no frame up to then carried one. */
+    @Query("SELECT odometerKm FROM battery WHERE odometerKm IS NOT NULL AND t <= :t ORDER BY t DESC LIMIT 1")
+    fun carOdoKmAt(t: Long): Double?
+
+    /** The last odometer the car quoted after [after] and up to [upTo], km; null when none did. */
+    @Query(
+        """SELECT odometerKm FROM battery WHERE odometerKm IS NOT NULL AND t > :after AND t <= :upTo
+           ORDER BY t DESC LIMIT 1"""
+    )
+    fun carOdoKmBetween(after: Long, upTo: Long): Double?
 
     /**
      * Records what the driver actually paid for a (closed) session — a tariff with GST added on

@@ -57,18 +57,21 @@ fun tipSpeedKmh(speedKmh: Double): Int =
  * curve learned yet, or no charge reading — and the plain range number stands instead.
  *
  * [driving] is whether a drive is open. Parked, the dial reads the range in town, because every
- * drive starts there; stopped at a signal mid-drive it reads the same, never zero.
+ * drive starts there; stopped at a signal mid-drive it reads the same, never zero. [todayFactor]
+ * is how far today's conditions move the range (see [SpeedRange.todayFactor]); it moves every
+ * speed alike, so the needle stays where the speed puts it and only the numbers change.
  */
 fun rangeDial(
     socPercent: Double?,
     speedKmh: Double,
     driving: Boolean,
     curve: SpeedRange.Curve?,
-    capacityKwh: Double
+    capacityKwh: Double,
+    todayFactor: Double = 1.0
 ): RangeDial? {
     if (curve == null || socPercent == null) return null
     val speed = if (driving) speedKmh.coerceAtLeast(0.0) else 0.0
-    fun kmAt(kwhPer100Km: Double) = capacityKwh * socPercent.coerceIn(0.0, 100.0) / 100.0 / kwhPer100Km * 100.0
+    fun kmAt(kwhPer100Km: Double) = chargeKm(socPercent, kwhPer100Km, capacityKwh) * todayFactor
 
     val km = kmAt(curve.kwhPer100KmAt(speed))
     val best = kmAt(curve.bestKwhPer100Km)
@@ -90,4 +93,57 @@ fun rangeDial(
         zone = zone,
         tip = tip
     )
+}
+
+private fun chargeKm(socPercent: Double, kwhPer100Km: Double, capacityKwh: Double) =
+    capacityKwh * socPercent.coerceIn(0.0, 100.0) / 100.0 / kwhPer100Km * 100.0
+
+/** One line of "on this charge": how far the charge goes, driven one way. */
+data class PlanRow(val label: String, val km: Double, val current: Boolean)
+
+/**
+ * The highway speeds "on this charge" quotes, km/h. The two the driver asked for on 1 Nov 2026:
+ * the speed of most national highways, and of the expressways.
+ */
+val PLAN_SPEEDS_KMH = listOf(80, 100)
+
+/** From this far either way, today's conditions are named beside the rows, as a share. */
+const val TODAY_NOTE_MIN_SHIFT = 0.03
+
+/**
+ * How far the charge goes in town and at each of [PLAN_SPEEDS_KMH], beside the battery.
+ *
+ * The dial answers for the speed being driven; these answer the question asked before choosing
+ * one — in town, what would the highway leave? The row nearest the speed being driven is lit, so
+ * the one that applies now is the one the eye finds. Empty when there is no curve or no charge.
+ */
+fun planRows(
+    socPercent: Double?,
+    speedKmh: Double,
+    driving: Boolean,
+    curve: SpeedRange.Curve?,
+    capacityKwh: Double,
+    todayFactor: Double = 1.0
+): List<PlanRow> {
+    if (curve == null || socPercent == null) return emptyList()
+    val speed = if (driving) speedKmh.coerceAtLeast(0.0) else 0.0
+    fun kmAt(kwhPer100Km: Double) = chargeKm(socPercent, kwhPer100Km, capacityKwh) * todayFactor
+    // Each row covers the speeds nearer it than its neighbour: town up to the town line, then
+    // halfway between each highway speed and the next.
+    val lit = when {
+        speed < SpeedRange.TOWN_MAX_KMH -> 0
+        else -> 1 + PLAN_SPEEDS_KMH.zipWithNext { a, b -> (a + b) / 2.0 }.count { speed >= it }
+    }
+    return listOf(PlanRow("Town", kmAt(curve.townKwhPer100Km), lit == 0)) +
+        PLAN_SPEEDS_KMH.mapIndexed { i, v ->
+            PlanRow("At $v km/h", kmAt(curve.kwhPer100KmAt(v.toDouble())), lit == i + 1)
+        }
+}
+
+/** "TODAY −8%" when today's conditions move the range noticeably, else null. */
+fun todayNote(factor: Double): String? {
+    val shift = factor - 1.0
+    if (kotlin.math.abs(shift) < TODAY_NOTE_MIN_SHIFT) return null
+    val pct = (kotlin.math.abs(shift) * 100).roundToInt()
+    return if (shift < 0) "TODAY \u2212$pct%" else "TODAY +$pct%"
 }

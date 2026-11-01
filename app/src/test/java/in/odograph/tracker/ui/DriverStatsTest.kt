@@ -398,4 +398,118 @@ class DriverStatsTest {
     fun `with neither measured nor reckoned, the row is simply absent`() {
         assertThat(labels(live)).doesNotContain("KWH USED", "KWH EST", "RIDE COST", "COST EST")
     }
+
+    // ------------------------------------------------- the grid on the dial faces (1 Nov 2026)
+
+    private val driven = live.copy(
+        speedLimitKmh = 80, tripEnergyKwh = 2.87, tripCostInr = 23.4, batteryMileageKmPerKwh = 6.42,
+        odoKm = 21_212.0, exteriorTempC = 28, mgBatteryRangeKm = 301.0, batterySohPercent = 98.3,
+        speedCurve = curve, batterySocPercent = 94.0
+    )
+
+    @Test
+    fun `this drive leads with distance, time, energy and cost`() {
+        assertThat(driveGrid(driven).take(4)).containsExactly(
+            DriverStat("18.4", "DISTANCE", "km"),
+            DriverStat("00:24", "TIME"),
+            DriverStat("2.9", "USED", "kWh"),
+            DriverStat("₹23", "COST")
+        )
+    }
+
+    @Test
+    fun `then how the drive is going`() {
+        assertThat(driveGrid(driven).drop(4).map { it.label })
+            .containsExactly("EFFICIENCY", "MOVING", "TOP SPEED", "LIMIT")
+        assertThat(driveGrid(driven)).contains(DriverStat("6.4", "EFFICIENCY", "km/kWh"), DriverStat("80", "LIMIT", "km/h"))
+    }
+
+    @Test
+    fun `a reckoned energy and cost say they are estimates`() {
+        val unlinked = live.copy(estimatedTripEnergyKwh = 3.2, estimatedTripCostInr = 26.0)
+
+        assertThat(driveGrid(unlinked)).contains(
+            DriverStat("~3.2", "USED (EST)", "kWh"), DriverStat("~₹26", "COST (EST)")
+        )
+    }
+
+    @Test
+    fun `the car's section carries the odometer, its own range, the outside and the battery's health`() {
+        assertThat(carGrid(driven)).containsExactly(
+            DriverStat("21,212", "ODOMETER", "km"),
+            DriverStat("301", "CAR SAYS", "km"),
+            DriverStat("28°", "OUTSIDE"),
+            DriverStat("98.3", "BATTERY HEALTH", "%")
+        )
+    }
+
+    @Test
+    fun `an odometer drifting from the car says so, and past the flag is marked`() {
+        assertThat(carGrid(driven.copy(odoDriftKm = 1.8)).first().label).isEqualTo("ODOMETER  ·  +1.8")
+        assertThat(carGrid(driven.copy(odoDriftKm = 1.8)).first().warn).isFalse()
+        assertThat(carGrid(driven.copy(odoDriftKm = 40.0)).first().warn).isTrue()
+    }
+
+    /** The town and highway figures moved beside the battery, on this charge rather than a full one. */
+    @Test
+    fun `with a speed curve no figure at full is in the grid`() {
+        val labels = (driveGrid(driven) + carGrid(driven.copy(batteryRangeAtFullKm = 360.0))).map { it.label }
+
+        assertThat(labels).doesNotContain("AT FULL")
+    }
+
+    @Test
+    fun `without a speed curve the range at full is kept with the car`() {
+        val stats = carGrid(driven.copy(speedCurve = null, batteryRangeAtFullKm = 331.0))
+
+        assertThat(stats).contains(DriverStat("331", "AT FULL", "km"))
+    }
+
+    @Test
+    fun `the box window carries two rows of the drive and one of the car, in four columns`() {
+        val spec = metricsFor(1291f, 726f)
+        val columns = gridColumns(spec, 1291f * 0.53f, spec.statSp)
+        val sections = gridSections(driven, spec, columns)
+
+        assertThat(columns).isEqualTo(4)
+        assertThat(sections.map { it.title }).containsExactly("THIS DRIVE", "THE CAR")
+        assertThat(sections[0].stats).hasSize(8)
+        assertThat(sections[1].stats).hasSize(4)
+    }
+
+    @Test
+    fun `the smallest window keeps one row of the drive and leaves the car out`() {
+        val spec = metricsFor(427f, 240f)
+        val columns = gridColumns(spec, 427f * 0.53f, spec.readSp)
+        val sections = gridSections(driven, spec, columns)
+
+        assertThat(sections.map { it.title }).containsExactly("THIS DRIVE")
+        assertThat(sections.single().stats).hasSize(columns)
+    }
+
+    /** At 360 high or a split column, the car's row would be squeezed to nothing; it is left off. */
+    @Test
+    fun `a smaller window keeps both rows of the drive and leaves the car out`() {
+        val spec = metricsFor(640f, 360f)
+        val sections = gridSections(driven, spec, 4)
+
+        assertThat(sections.map { it.title }).containsExactly("THIS DRIVE")
+        assertThat(sections.single().stats).hasSize(8)
+    }
+
+    @Test
+    fun `a narrow column takes fewer columns, never fewer than two`() {
+        val spec = metricsFor(640f, 360f)
+
+        assertThat(gridColumns(spec, 640f, spec.readSp)).isGreaterThan(gridColumns(spec, 200f, spec.readSp))
+        assertThat(gridColumns(spec, 1f, spec.readSp)).isEqualTo(2)
+        assertThat(gridColumns(spec, 5_000f, spec.readSp)).isEqualTo(4)
+    }
+
+    @Test
+    fun `a section with nothing in it is left out`() {
+        val bare = LiveState(hasFix = true, tripId = 1)
+
+        assertThat(gridSections(bare, metricsFor(1291f, 726f), 4).map { it.title }).doesNotContain("THE CAR")
+    }
 }

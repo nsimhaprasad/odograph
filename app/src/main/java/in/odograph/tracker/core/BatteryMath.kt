@@ -31,6 +31,15 @@ object BatteryMath {
     /** Longest gap between charging frames still treated as one session. */
     const val CHARGE_SESSION_GAP_MS = 20 * 60_000L
 
+    /** Longer than this after a session ended, a charge at the same spot is a new visit. */
+    const val CHARGE_REJOIN_GAP_MS = 2 * 3_600_000L
+
+    /**
+     * Moved less than this between two sessions, km, the car was across a charging bay rather than
+     * at another charger. The odometer counts in tenths, so anything under it is the same spot.
+     */
+    const val CHARGE_REJOIN_MAX_MOVED_KM = 0.5
+
     /**
      * Charging at or above this average/peak power counts as a fast (public) charge; below it is
      * a slow (home) charge. The user's rule: under 10 kWh per hour is slow, at or over is fast.

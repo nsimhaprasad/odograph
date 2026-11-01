@@ -1,5 +1,6 @@
 package `in`.odograph.tracker.core
 
+import `in`.odograph.tracker.data.ChargeEventEntity
 import `in`.odograph.tracker.data.OdographDao
 import `in`.odograph.tracker.data.TripEntity
 
@@ -400,6 +401,91 @@ object TripRepair {
             }
         }
         return Deduped(examined, removed)
+    }
+
+    /**
+     * Puts back together the charges the box booked as two because the car stopped charging for a
+     * moment and started again where it stood.
+     *
+     * The ledger now carries such a charge on as one session; these are the ones it split before
+     * it knew to. The 1 Nov 2026 fast charge is the case: 51→83% priced by the driver at the whole
+     * ₹437 bill, then 83→97% priced again at the default rate, ₹617 on the screen for a ₹437
+     * charge. Same rule as the ledger: two watched sessions one after the other, the second begun
+     * within [BatteryMath.CHARGE_REJOIN_GAP_MS] of the first ending, and the car's odometer reading the
+     * same at both. Without an odometer reading on each side nothing says the car stayed put, and
+     * the pair is left as it is.
+     *
+     * The later half folds into the earlier, which keeps its id, its place and the sheet row the
+     * backup already has. What the driver entered for either half stands for the whole; a bill
+     * entered for each is two bills paid, and they add up.
+     */
+    fun joinInterruptedCharges(dao: OdographDao, capacityKwh: Double, homeRateInr: Double, outsideRateInr: Double): Int {
+        val sessions = dao.allChargeEvents().toMutableList()
+        var joined = 0
+        var i = 0
+        while (i < sessions.size - 1) {
+            val a = sessions[i]
+            val b = sessions[i + 1]
+            if (!sameCharge(dao, a, b)) {
+                i++
+                continue
+            }
+            val whole = joined(a, b, capacityKwh, homeRateInr, outsideRateInr)
+            dao.advanceChargeEvent(
+                a.id, whole.endTime!!, whole.endSoc, whole.energyKwh, whole.peakPowerKw,
+                whole.samplesTotal, whole.samplesAbove
+            )
+            dao.setChargeEdit(
+                a.id, whole.energyKwh, whole.deliveredKwh, whole.kind!!, whole.enteredRateInr,
+                whole.enteredBillInr, whole.gstRatePct, whole.costInr
+            )
+            dao.deleteChargeEvent(b.id)
+            dao.deleteReminderFor(b.id)
+            // Stay on the joined session: a charge interrupted twice has a third part to take in.
+            sessions[i] = whole
+            sessions.removeAt(i + 1)
+            joined++
+        }
+        return joined
+    }
+
+    private fun sameCharge(dao: OdographDao, a: ChargeEventEntity, b: ChargeEventEntity): Boolean {
+        if (a.kind == null || b.kind == null || a.reconstructed || b.reconstructed) return false
+        val ended = a.endTime ?: return false
+        if (b.startTime < ended || b.startTime - ended > BatteryMath.CHARGE_REJOIN_GAP_MS) return false
+        val before = dao.carOdoKmAt(ended) ?: return false
+        // Read after the first ended, so a frame from before cannot stand in for the second.
+        val after = dao.carOdoKmBetween(ended, b.startTime) ?: return false
+        return kotlin.math.abs(after - before) < BatteryMath.CHARGE_REJOIN_MAX_MOVED_KM
+    }
+
+    private fun joined(
+        a: ChargeEventEntity, b: ChargeEventEntity, capacityKwh: Double, homeRateInr: Double, outsideRateInr: Double
+    ): ChargeEventEntity {
+        val energy = if (a.startSoc != null && b.endSoc != null) {
+            BatteryMath.round2(BatteryMath.rechargeEnergyKwh(a.startSoc, b.endSoc, capacityKwh))
+        } else BatteryMath.round2(a.energyKwh + b.energyKwh)
+        val peak = maxOf(a.peakPowerKw ?: 0.0, b.peakPowerKw ?: 0.0)
+        val total = a.samplesTotal + b.samplesTotal
+        val above = a.samplesAbove + b.samplesAbove
+        // A kind both halves agree on stands, even one the driver set by hand; otherwise the
+        // evidence of the whole decides.
+        val kind = if (a.kind == b.kind) a.kind!! else BatteryMath.chargeKind(
+            peak, energy, a.startTime, b.endTime ?: a.startTime, total, above
+        ).ordinal
+        val bill = listOfNotNull(a.enteredBillInr, b.enteredBillInr).takeIf { it.isNotEmpty() }?.sum()
+        val rate = a.enteredRateInr ?: b.enteredRateInr
+        val gst = a.gstRatePct ?: b.gstRatePct
+        val delivered = listOfNotNull(a.deliveredKwh, b.deliveredKwh).takeIf { it.isNotEmpty() }?.sum()
+        val entered = BatteryMath.sessionCostInr(energy, delivered, rate, bill, gst)
+        val cost = BatteryMath.round2(
+            entered ?: energy * if (kind == BatteryMath.ChargeKind.FAST.ordinal) outsideRateInr else homeRateInr
+        )
+        return a.copy(
+            endTime = b.endTime, endSoc = b.endSoc, energyKwh = energy, peakPowerKw = peak,
+            samplesTotal = total, samplesAbove = above, kind = kind, enteredRateInr = rate,
+            enteredBillInr = bill, gstRatePct = gst, deliveredKwh = delivered, costInr = cost
+        )
     }
 
     /** What thinning the stored tracks did. */

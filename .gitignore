@@ -15,3 +15,7 @@ dist/odograph-0.*.apk
 # The setup page bakes in the live sheet /exec URL, which is the write key to the
 # backup. It is generated per-deployment and must never be committed.
 dist/setup.html
+
+# Brainstorming mockups and browser-check captures, local only.
+.superpowers/
+.playwright-mcp/

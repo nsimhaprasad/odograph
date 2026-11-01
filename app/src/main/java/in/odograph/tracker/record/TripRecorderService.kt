@@ -99,6 +99,11 @@ class TripRecorderService : Service() {
          */
         val speedCurve: SpeedRange.Curve? = null,
         /**
+         * How far today's conditions move the range: what this drive has cost set against what its
+         * speeds usually cost. 1 parked and for the first ten kilometres of a drive.
+         */
+        val todayRangeFactor: Double = 1.0,
+        /**
          * Range remaining at the current SOC, km, from the box's own consumption history. Null
          * until enough instrumented drives exist to trust real-world efficiency over the car.
          */
@@ -270,7 +275,7 @@ class TripRecorderService : Service() {
          * Bumped when a new correction is added, which reruns the pass over drives an earlier
          * revision already visited.
          */
-        private const val REPAIR_REVISION = 10
+        private const val REPAIR_REVISION = 11
 
         /**
          * The revision the track repairs reached: top speeds, stitched fragments, impossible
@@ -281,6 +286,9 @@ class TripRecorderService : Service() {
 
         /** The revision the 18 Oct 2026 history audit's corrections reached. */
         private const val HISTORY_REPAIR_REVISION = 9
+
+        /** The revision that took the drives that went nowhere out of the history. */
+        private const val FRAGMENT_REPAIR_REVISION = 10
 
         /** A single drive can never really run this long; past it the start is a clock-skew artefact. */
         private const val MAX_OPEN_TRIP_MS = 48 * 3_600_000L
@@ -706,11 +714,26 @@ class TripRecorderService : Service() {
                 // The drives that went nowhere: the box switching on in a parked car, and the
                 // parking manoeuvre split off the end of a drive. The export no longer sends them;
                 // this takes the ones already recorded out of the history too.
-                if (settings.repairRevision in HISTORY_REPAIR_REVISION until REPAIR_REVISION) {
+                if (settings.repairRevision in HISTORY_REPAIR_REVISION until FRAGMENT_REPAIR_REVISION) {
                     val fragments = runCatching { TripRepair.removeFragments(dao) }.getOrNull()
                     if (fragments != null) {
-                        settings.repairRevision = REPAIR_REVISION
+                        settings.repairRevision = FRAGMENT_REPAIR_REVISION
                         Diagnostics.crumb("repair: removed $fragments drives that went nowhere")
+                    }
+                }
+                // Charges booked as two because the car stopped charging for a moment and started
+                // again where it stood — the 1 Nov 2026 fast charge, billed ₹617 for ₹437. Then the
+                // drives are priced again, since the fills they are priced from have changed.
+                if (settings.repairRevision in FRAGMENT_REPAIR_REVISION until REPAIR_REVISION) {
+                    val joined = runCatching {
+                        TripRepair.joinInterruptedCharges(
+                            dao, settings.batteryCapacityKwh, settings.homeRateInr, settings.outsideRateInr
+                        )
+                    }.getOrNull()
+                    val rebilled = if (joined == 0) 0 else runCatching { TripRecovery.rebillDrives(dao) }.getOrNull()
+                    if (joined != null && rebilled != null) {
+                        settings.repairRevision = REPAIR_REVISION
+                        Diagnostics.crumb("repair: joined $joined interrupted charges; re-priced $rebilled drives")
                     }
                 }
 
@@ -938,7 +961,13 @@ class TripRecorderService : Service() {
                 val capacity = settings.batteryCapacityKwh
                 val ledger = ChargeLedger(dao, capacity, settings.homeRateInr, settings.outsideRateInr)
                 if (clockOk) {
-                    applyChargeChange(dao, ledger.observe(ch?.isCharging, ch?.soc, powerKw, now, socBeforeThisFrame?.socPercent))
+                    applyChargeChange(
+                        dao,
+                        ledger.observe(
+                            ch?.isCharging, ch?.soc, powerKw, now, socBeforeThisFrame?.socPercent,
+                            odometerKm = Telematics.carOdometerKm(status)
+                        )
+                    )
                 }
 
                 // Then the same question from the other direction: does the ledger explain the
@@ -1027,6 +1056,7 @@ class TripRecorderService : Service() {
                             townRangeAtFullKm = readout.townAtFullKm,
                             highwayRangeAtFullKm = readout.highwayAtFullKm,
                             rangeAtSpeedKmh = readout.atSpeedKmh,
+                            todayRangeFactor = readout.todayFactor,
                             batteryRangeKm = readout.smartRangeKm,
                             mgBatteryRangeKm = ch.rangeKm,
                             liveRangeKm = readout.liveRangeKm,
@@ -1055,6 +1085,7 @@ class TripRecorderService : Service() {
                             townRangeAtFullKm = readout.townAtFullKm,
                             highwayRangeAtFullKm = readout.highwayAtFullKm,
                             rangeAtSpeedKmh = readout.atSpeedKmh,
+                            todayRangeFactor = 1.0,
                             batteryRangeKm = readout.smartRangeKm,
                             mgBatteryRangeKm = ch.rangeKm,
                             liveRangeKm = null,
@@ -1066,7 +1097,7 @@ class TripRecorderService : Service() {
                         batterySocPercent = null, batteryCharging = null, batteryPluggedIn = null,
                         batteryRangeAtFullKm = null, batteryRangeKm = null, mgBatteryRangeKm = null,
                         townRangeAtFullKm = null, highwayRangeAtFullKm = null, rangeAtSpeedKmh = null,
-                        odoDriftKm = null
+                        todayRangeFactor = 1.0, odoDriftKm = null
                     )
                 }
 
@@ -1762,6 +1793,9 @@ class TripRecorderService : Service() {
                     }
                 }
             }
+            // The same charge carrying on: its place, its price and any reminder are already its own.
+            is ChargeLedger.Change.Resumed ->
+                Diagnostics.crumb("charge: #${change.event.id} carried on at %.0f%%".format(change.event.endSoc ?: 0.0))
             ChargeLedger.Change.None -> {}
         }
     }

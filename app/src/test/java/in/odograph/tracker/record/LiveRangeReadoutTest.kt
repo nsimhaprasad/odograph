@@ -193,13 +193,13 @@ class LiveRangeReadoutTest {
             List(40) { SpeedRange.Stretch(105.0, 5.0, 0.90) }
     )!!
 
-    /** The open drive's frames: [minutes] at [kmh], one a minute, ending at [end]. */
-    private fun driving(trip: Long, minutes: Int, kmh: Double, end: Long = 50_000_000L) {
+    /** The open drive's frames: [minutes] at [kmh] using [kwhPerMinute], one a minute, ending at [end]. */
+    private fun driving(trip: Long, minutes: Int, kmh: Double, end: Long = 50_000_000L, kwhPerMinute: Double = 0.1) {
         (0..minutes).forEach { k ->
             dao.insertBattery(
                 BatteryEntity(
                     tripId = trip, t = end - (minutes - k) * 60_000L, socPercent = 60.0, charging = false,
-                    odometerKm = 20_000.0 + kmh / 60.0 * k, powerUsageSinceLastChargeKwh = 5.0 + k * 0.1
+                    odometerKm = 20_000.0 + kmh / 60.0 * k, powerUsageSinceLastChargeKwh = 5.0 + k * kwhPerMinute
                 )
             )
         }
@@ -252,6 +252,25 @@ class LiveRangeReadoutTest {
 
         assertThat(r.townAtFullKm!!).isCloseTo(capacity / 13.0 * 100.0, within(0.5))
         assertThat(r.highwayAtFullKm!!).isCloseTo(capacity / 16.5 * 100.0, within(0.5))
+    }
+
+    /** A hot afternoon on the highway: what this drive is costing moves the range, within limits. */
+    @Test
+    fun `a drive costing more than its speeds usually do brings the range down`() {
+        val open = dao.startTrip(40_000_000L)
+        val usual = 105.0 / 60.0 * curve.kwhPer100KmAt(105.0) / 100.0
+        driving(open, minutes = 20, kmh = 105.0, kwhPerMinute = usual * 1.2)
+
+        val r = bySpeed(open)
+
+        assertThat(r.todayFactor).isLessThan(0.95)
+        assertThat(r.smartRangeKm!!)
+            .isCloseTo(capacity * 0.6 / curve.kwhPer100KmAt(105.0) * 100.0 * r.todayFactor, within(0.5))
+    }
+
+    @Test
+    fun `parked, there is no today to go by`() {
+        assertThat(bySpeed(tripId = -1L).todayFactor).isEqualTo(1.0)
     }
 
     @Test
