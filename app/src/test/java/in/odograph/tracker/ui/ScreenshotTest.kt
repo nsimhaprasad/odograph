@@ -11,6 +11,8 @@ import android.graphics.Canvas
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.onNodeWithTag
 import `in`.odograph.tracker.core.LiveCharge
 import `in`.odograph.tracker.record.TripRecorderService
 import `in`.odograph.tracker.ui.theme.Direction
@@ -475,6 +477,37 @@ class ScreenshotTest {
     @Test
     @Config(qualifiers = "w645dp-h726dp")
     fun `audi grid in the vertical split`() = audi(audiTown, 35f, "66-audi-grid-vertical")
+
+    /** 62 km into a highway drive, for the views that turn in the dial's place. */
+    private val audiHighway = audiTown.copy(
+        speedMps = 28.9f, batterySocPercent = 73.0, distanceM = 62_000.0, maxSpeedMps = 30f, speedLimitKmh = 100,
+        driveStretches = listOf(13.5, 14.6, 15.2, 17.8, 18.6, 16.4, 19.9, 18.9, 17.2, 18.3, 19.1, 17.5)
+            .map { `in`.odograph.tracker.core.SpeedRange.Stretch(100.0, 5.0, 5.0 * it / 100.0) },
+        driveTrace = listOf(94.0, 92.0, 90.0, 88.0, 85.0, 83.0, 80.0, 78.0, 75.0, 73.0).mapIndexed { i, soc ->
+            `in`.odograph.tracker.core.DriveTrace.Point(i * 62.0 / 9, soc)
+        }
+    )
+
+    private fun audiView(taps: Int, name: String) {
+        compose.setContent { DriverScreen(audiHighway, 104f, Direction.AUDI, paletteFor(Direction.AUDI, true)) }
+        repeat(taps) {
+            compose.onNodeWithTag(DRIVE_VIEWS_TAG).performClick()
+            compose.waitForIdle()
+        }
+        shoot(name)
+    }
+
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `audi view one, the dial with its dots`() = audiView(0, "68-audi-view-dial")
+
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `audi view two, the usage`() = audiView(1, "69-audi-view-usage")
+
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `audi view three, the charge`() = audiView(2, "70-audi-view-charge")
 
     @Test
     @Config(qualifiers = "w1291dp-h726dp-land")

@@ -400,6 +400,13 @@ private fun RangePanel(
     } else emptyList()
     val readout = rangeReadout(live.batteryRangeKm, live.mgBatteryRangeKm, live.rangeAtSpeedKmh)
     if (soc == null && readout == null) return
+    // The ions cross the battery as fast as it is being used, from the speedometer, or filled.
+    val pace = ionPace(
+        batteryFlowKw(
+            speedKmh.toDouble(), driving, live.speedCurve, live.batteryCharging == true,
+            live.chargingPowerKw, live.todayRangeFactor
+        )
+    )
 
     val level = soc?.let { socLevel(it) } ?: SocLevel.HEALTHY
     val stateColor by animateColorAsState(
@@ -420,13 +427,27 @@ private fun RangePanel(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(m.gap * 1.5f)
             ) {
-                RangeDialGauge(dial, dialRadiusHeroes, palette, m)
+                // Where there is room, the dial shares its place with this drive's usage and its
+                // charge heading for the reserve, turning between them; elsewhere, the dial alone.
+                if (showPlan) {
+                    DriveViewSlot(
+                        dial = dial,
+                        usage = usageView(live.driveStretches, live.speedCurve),
+                        charge = chargeView(live.driveTrace, soc, dial.km),
+                        radiusHeroes = dialRadiusHeroes,
+                        stateColor = stateColor,
+                        palette = palette,
+                        m = m
+                    )
+                } else {
+                    RangeDialGauge(dial, dialRadiusHeroes, palette, m)
+                }
                 // Under the battery, beside the dial: town, 80 and 100 on this charge where there
                 // is room, which says everything the tip would and more. Where there is not, the
                 // tip, on a line only out of the green — a split-screen column has no height to
                 // give a sentence that is not needed.
                 Column(verticalArrangement = Arrangement.spacedBy(m.gap / 2)) {
-                    ChargeMeter(soc, live.batteryCharging, stateColor, palette, m)
+                    ChargeMeter(soc, live.batteryCharging, stateColor, palette, m, pace)
                     if (plan.isNotEmpty()) PlanTable(plan, todayNote(live.todayRangeFactor), palette, m)
                     else dial.tip?.let {
                         Text(
@@ -468,7 +489,7 @@ private fun RangePanel(
             )
         }
         if (soc != null) {
-            ChargeMeter(soc, live.batteryCharging, stateColor, palette, m)
+            ChargeMeter(soc, live.batteryCharging, stateColor, palette, m, pace)
         }
     }
 }
@@ -482,7 +503,7 @@ private fun RangePanel(
  * which keeps an overtake from flicking it and still follows a change of speed within a second.
  */
 @Composable
-private fun RangeDialGauge(dial: RangeDial, radiusHeroes: Float, palette: Palette, m: Metrics) {
+internal fun RangeDialGauge(dial: RangeDial, radiusHeroes: Float, palette: Palette, m: Metrics) {
     val hero = with(LocalDensity.current) { m.hero.toDp() }
     val radius = hero * radiusHeroes
     val stroke = radius * DIAL_STROKE_RADII
@@ -590,7 +611,7 @@ private const val DIAL_RADIUS_COMPACT = 1.1f
 private const val ROOMY_DIAL_MIN_HEIGHT_DP = 600f
 
 /** The rim's thickness, as a share of the radius. */
-private const val DIAL_STROKE_RADII = 0.13f
+internal const val DIAL_STROKE_RADII = 0.13f
 
 /** The number inside the dial, as a share of the radius, so it clears the rim and the needle. */
 private const val DIAL_NUMBER_RADII = 0.5f
@@ -628,7 +649,8 @@ private fun ChargeMeter(
     charging: Boolean?,
     stateColor: Color,
     palette: Palette,
-    m: Metrics
+    m: Metrics,
+    pace: Float = ION_PACE_MIN
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(m.gap / 3)) {
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(m.gap / 2)) {
@@ -650,7 +672,7 @@ private fun ChargeMeter(
                 modifier = Modifier.padding(bottom = m.gap / 4)
             )
         }
-        CellBattery(socPercent, charging == true, stateColor, palette, batteryWidth(m))
+        CellBattery(socPercent, charging == true, stateColor, palette, batteryWidth(m), pace = pace)
     }
 }
 

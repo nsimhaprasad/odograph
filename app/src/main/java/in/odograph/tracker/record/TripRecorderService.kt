@@ -37,6 +37,7 @@ import `in`.odograph.tracker.core.Departure
 import `in`.odograph.tracker.core.EfficiencyStats
 import `in`.odograph.tracker.core.RangeCalibration
 import `in`.odograph.tracker.core.RangeModel
+import `in`.odograph.tracker.core.DriveTrace
 import `in`.odograph.tracker.core.SpeedRange
 import `in`.odograph.tracker.core.SpeedSanity
 import `in`.odograph.tracker.core.TripStats
@@ -103,6 +104,12 @@ class TripRecorderService : Service() {
          * speeds usually cost. 1 parked and for the first ten kilometres of a drive.
          */
         val todayRangeFactor: Double = 1.0,
+        /** This drive in stretches of about five kilometres, for the usage view beside the dial. */
+        val driveStretches: List<SpeedRange.Stretch> = emptyList(),
+        /** This drive's charge, km by km, for the charge view beside the dial. */
+        val driveTrace: List<DriveTrace.Point> = emptyList(),
+        /** What the charger is putting in, kW, while charging; null otherwise. */
+        val chargingPowerKw: Double? = null,
         /**
          * Range remaining at the current SOC, km, from the box's own consumption history. Null
          * until enough instrumented drives exist to trust real-world efficiency over the car.
@@ -1060,6 +1067,9 @@ class TripRecorderService : Service() {
                             highwayRangeAtFullKm = readout.highwayAtFullKm,
                             rangeAtSpeedKmh = readout.atSpeedKmh,
                             todayRangeFactor = readout.todayFactor,
+                            driveStretches = readout.stretches,
+                            driveTrace = readout.trace,
+                            chargingPowerKw = powerKw.takeIf { ch.isCharging == true },
                             batteryRangeKm = readout.smartRangeKm,
                             mgBatteryRangeKm = ch.rangeKm,
                             liveRangeKm = readout.liveRangeKm,
@@ -1089,6 +1099,9 @@ class TripRecorderService : Service() {
                             highwayRangeAtFullKm = readout.highwayAtFullKm,
                             rangeAtSpeedKmh = readout.atSpeedKmh,
                             todayRangeFactor = 1.0,
+                            driveStretches = emptyList(),
+                            driveTrace = emptyList(),
+                            chargingPowerKw = powerKw.takeIf { ch.isCharging == true },
                             batteryRangeKm = readout.smartRangeKm,
                             mgBatteryRangeKm = ch.rangeKm,
                             liveRangeKm = null,
@@ -1100,7 +1113,8 @@ class TripRecorderService : Service() {
                         batterySocPercent = null, batteryCharging = null, batteryPluggedIn = null,
                         batteryRangeAtFullKm = null, batteryRangeKm = null, mgBatteryRangeKm = null,
                         townRangeAtFullKm = null, highwayRangeAtFullKm = null, rangeAtSpeedKmh = null,
-                        todayRangeFactor = 1.0, odoDriftKm = null
+                        todayRangeFactor = 1.0, driveStretches = emptyList(), driveTrace = emptyList(),
+                        chargingPowerKw = null, odoDriftKm = null
                     )
                 }
 

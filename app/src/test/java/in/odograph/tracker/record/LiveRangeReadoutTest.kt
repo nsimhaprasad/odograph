@@ -268,6 +268,27 @@ class LiveRangeReadoutTest {
             .isCloseTo(capacity * 0.6 / curve.kwhPer100KmAt(105.0) * 100.0 * r.todayFactor, within(0.5))
     }
 
+    /** What the views beside the dial draw: this drive's stretches and its charge, km by km. */
+    @Test
+    fun `an open drive's readout carries its stretches and its charge across the drive`() {
+        val open = dao.startTrip(40_000_000L)
+        driving(open, minutes = 20, kmh = 105.0)
+
+        val r = bySpeed(open)
+
+        assertThat(r.stretches.sumOf { it.km }).isCloseTo(105.0 / 3.0, within(0.1))
+        assertThat(r.trace.first().km).isEqualTo(0.0)
+        assertThat(r.trace.last().km).isCloseTo(105.0 / 3.0, within(0.1))
+    }
+
+    @Test
+    fun `parked, there are no stretches and no trace`() {
+        val r = bySpeed(tripId = -1L)
+
+        assertThat(r.stretches).isEmpty()
+        assertThat(r.trace).isEmpty()
+    }
+
     @Test
     fun `parked, there is no today to go by`() {
         assertThat(bySpeed(tripId = -1L).todayFactor).isEqualTo(1.0)

@@ -1,6 +1,5 @@
 package `in`.odograph.tracker.ui
 
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -11,7 +10,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -34,8 +38,10 @@ import kotlin.random.Random
  *
  * The driver asked for it on 1 Nov 2026, against the capsule it replaces, which read as an on/off
  * switch rather than a battery: a body with a terminal, cells like the car's own display, and the
- * movement of the Horizon face's battery. While charging, the cell being filled pulses and a bolt
- * sits across the body. The fill and its colour are the charge; the ions and the pulse are
+ * movement of the Horizon face's battery. The ions move as fast as the battery is being used
+ * ([ionPace]): barely parked, a drift in town, brisk on the highway, and the other way, into the
+ * cells, while a charger fills them. While charging, the cell being filled pulses and a bolt sits
+ * across the body. The fill and its colour are the charge; the ions and the pulse are
  * decoration, and still when [LocalAmbientMotion] is off.
  */
 @Composable
@@ -45,7 +51,9 @@ fun CellBattery(
     color: Color,
     palette: Palette,
     width: Dp,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** How fast the ions cross, crossings per second; negative flows into the battery. See [ionPace]. */
+    pace: Float = ION_PACE_MIN
 ) {
     val fill by animateFloatAsState(
         targetValue = (socPercent / 100.0).coerceIn(0.0, 1.0).toFloat(),
@@ -57,14 +65,21 @@ fun CellBattery(
         List(ION_COUNT) { CellIon(y = r.nextFloat(), phase0 = r.nextFloat(), speed = 0.6f + r.nextFloat() * 0.7f, radius = 0.07f + r.nextFloat() * 0.06f) }
     }
     val moving = LocalAmbientMotion.current
-    val phase = if (moving) {
-        val t = rememberInfiniteTransition(label = "cellIons")
-        t.animateFloat(
-            initialValue = 0f, targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(ION_LOOP_MS, easing = LinearEasing), RepeatMode.Restart),
-            label = "cellIonPhase"
-        ).value
-    } else STILL_PHASE
+    // How far the ions have travelled, in battery-widths: accumulated frame by frame at the pace of
+    // the moment, so a change of pace changes the speed without making any ion jump.
+    var travel by remember { mutableDoubleStateOf(STILL_PHASE.toDouble()) }
+    val paceNow by rememberUpdatedState(pace)
+    if (moving) {
+        LaunchedEffect(Unit) {
+            var last = withFrameNanos { it }
+            while (true) {
+                withFrameNanos { now ->
+                    travel += paceNow * (now - last) / 1e9
+                    last = now
+                }
+            }
+        }
+    }
     val pulse = if (moving && charging) {
         val t = rememberInfiniteTransition(label = "cellPulse")
         t.animateFloat(
@@ -113,7 +128,7 @@ fun CellBattery(
         val litW = (bodyW - 2 * pad) * fill
         clipRect(left = pad, top = pad, right = pad + litW, bottom = pad + cellH) {
             ions.forEach { ion ->
-                val along = (ion.phase0 + phase * ion.speed) % 1f
+                val along = ((ion.phase0 + travel * ion.speed) % 1.0 + 1.0).toFloat() % 1f
                 val alpha = sin(along * PI).toFloat().coerceIn(0f, 1f) * ION_ALPHA
                 if (alpha > 0.01f) {
                     val r = cellH * ion.radius
@@ -151,7 +166,6 @@ private const val CELLS = 10
 private const val NUB_SHARE = 0.035f
 private const val ION_COUNT = 9
 private const val ION_ALPHA = 0.5f
-private const val ION_LOOP_MS = 4_200
 private const val PULSE_MS = 800
 private const val FILL_MS = 900
 

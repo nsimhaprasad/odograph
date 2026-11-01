@@ -1,6 +1,7 @@
 package `in`.odograph.tracker.record
 
 import `in`.odograph.tracker.core.BatteryMath
+import `in`.odograph.tracker.core.DriveTrace
 import `in`.odograph.tracker.core.RangeCalibration
 import `in`.odograph.tracker.core.RangeModel
 import `in`.odograph.tracker.core.SpeedRange
@@ -62,7 +63,11 @@ object LiveRangeReadout {
          */
         val atSpeedKmh: Double? = null,
         /** How far today's conditions move the range; 1 parked, early in a drive, or without a curve. */
-        val todayFactor: Double = 1.0
+        val todayFactor: Double = 1.0,
+        /** This drive in stretches of about five kilometres; empty parked or without a curve. */
+        val stretches: List<SpeedRange.Stretch> = emptyList(),
+        /** This drive's charge, km by km; empty parked or without a curve. */
+        val trace: List<DriveTrace.Point> = emptyList()
     )
 
     /**
@@ -103,7 +108,8 @@ object LiveRangeReadout {
             val cost = curve.kwhPer100KmAt(atSpeed ?: 0.0)
             // What the history says, moved by what this drive says about today. The figures at full
             // are left as the car usually is: they are for planning the next drive, not this one.
-            val today = SpeedRange.todayFactor(SpeedRange.stretches(frames), curve)
+            val stretches = SpeedRange.stretches(frames)
+            val today = SpeedRange.todayFactor(stretches, curve)
             return Readout(
                 kmPerKwh = kmPerKwh,
                 rangeAtFullKm = BatteryMath.rangeAtFullKwh(capacityKwh, cost),
@@ -113,7 +119,9 @@ object LiveRangeReadout {
                 townAtFullKm = BatteryMath.rangeAtFullKwh(capacityKwh, curve.townKwhPer100Km),
                 highwayAtFullKm = curve.highwayKwhPer100Km?.let { BatteryMath.rangeAtFullKwh(capacityKwh, it) },
                 atSpeedKmh = atSpeed,
-                todayFactor = today
+                todayFactor = today,
+                stretches = stretches,
+                trace = DriveTrace.of(frames)
             )
         }
 
