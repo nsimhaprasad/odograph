@@ -30,16 +30,16 @@ class Settings(ctx: Context) {
      * reads back from.
      *
      * Two forms are accepted:
-     *  - a spreadsheet link (docs.google.com/spreadsheets/d/<id>) — the shareable one below, so
-     *    a fresh box is already aimed at the right file;
+     *  - a spreadsheet link (docs.google.com/spreadsheets/d/<id>), which only names the file;
      *  - the /exec URL of the bundled Apps Script deployed on that sheet, which is what actually
      *    receives exports and serves imports. A spreadsheet link alone cannot receive posts (that
      *    would need OAuth), so the config page explains the one-time deploy.
      *
-     * Blank resets to [DEFAULT_DOCS_URL].
+     * Blank means no backup. There is deliberately no default: a link baked into the source would
+     * publish the owner's sheet (and with it every GPS point) to anyone who reads the repo.
      */
     var webhookUrl: String
-        get() = prefs.getString(KEY_WEBHOOK, "").orEmpty().ifBlank { DEFAULT_DOCS_URL }
+        get() = prefs.getString(KEY_WEBHOOK, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_WEBHOOK, value.trim()).apply()
 
     /** How often the whole-dataset export to the docs link runs, in hours (1, 12 or 24). */
@@ -348,10 +348,6 @@ class Settings(ctx: Context) {
         const val KEY_ODO_RECORD_NAG = "odo_record_due_nagged_at"
         const val KEY_ODO_MG_ANCHOR_CAR = "odo_mg_anchor_car_km"
         const val KEY_ODO_MG_ANCHOR_MEASURED = "odo_mg_anchor_measured_km"
-
-        /** The Odograph analytics workbook the drive box pushes to. */
-        const val DEFAULT_DOCS_URL =
-            "https://docs.google.com/spreadsheets/d/1N-R5vy5lMhHZ3kyAPJMt3OwbFAj010IYc1vLOJ6YhxE/edit?usp=sharing"
     }
 }
 
