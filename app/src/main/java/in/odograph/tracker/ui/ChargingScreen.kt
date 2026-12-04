@@ -41,7 +41,6 @@ import `in`.odograph.tracker.core.BatteryMath
 import `in`.odograph.tracker.core.BatteryMath.ChargeKind
 import `in`.odograph.tracker.core.LiveCharge
 import `in`.odograph.tracker.data.ChargeEventEntity
-import `in`.odograph.tracker.data.ChargePlaceStatsRow
 import `in`.odograph.tracker.data.OdographDao
 import `in`.odograph.tracker.data.OdographDb
 import `in`.odograph.tracker.data.PlaceEntity
@@ -485,7 +484,6 @@ fun ChargingScreen(palette: Palette) {
     var editing by remember { mutableStateOf<ChargeEventEntity?>(null) }
     var editingPlaceName by remember { mutableStateOf("unknown") }
     var editingPlaceLabel by remember { mutableStateOf<String?>(null) }
-    var placeStats by remember { mutableStateOf<List<ChargePlaceStatsRow>>(emptyList()) }
     var failure by remember { mutableStateOf<Throwable?>(null) }
 
     // The charge in progress, rebuilt from disk on a short tick rather than held from the poller:
@@ -520,15 +518,9 @@ fun ChargingScreen(palette: Palette) {
                 if (live != null) {
                     withContext(Dispatchers.IO) {
                         loaded {
-                            val dao = OdographDb.get(ctx).dao()
-                            dao.allChargeEvents().sortedByDescending { it.startTime } to dao.chargePlaceStats()
+                            OdographDb.get(ctx).dao().allChargeEvents().sortedByDescending { it.startTime }
                         }
-                    }.let {
-                        if (it is Loaded.Ready) {
-                            events = it.value.first
-                            placeStats = it.value.second
-                        }
-                    }
+                    }.let { if (it is Loaded.Ready) events = it.value }
                 }
                 showHistory = false
             }
@@ -558,15 +550,11 @@ fun ChargingScreen(palette: Palette) {
         // still being recorded while the driver is looking at it.
         when (val load = withContext(Dispatchers.IO) {
             loaded {
-                val dao = OdographDb.get(ctx).dao()
-                dao.allChargeEvents().sortedByDescending { it.startTime } to dao.chargePlaceStats()
+                OdographDb.get(ctx).dao().allChargeEvents().sortedByDescending { it.startTime }
             }
         }) {
             is Loaded.Failed -> failure = load.error
-            is Loaded.Ready -> {
-                events = load.value.first
-                placeStats = load.value.second
-            }
+            is Loaded.Ready -> events = load.value
             Loaded.Loading -> Unit
         }
     }
@@ -733,35 +721,6 @@ fun ChargingScreen(palette: Palette) {
             }
         }
 
-        // Per-location totals: quick summary of where fills happen.
-        if (placeStats.isNotEmpty()) {
-            Text(
-                text = "LOCATIONS",
-                color = palette.label,
-                fontSize = m.label,
-                letterSpacing = 1.8.sp,
-                modifier = Modifier.padding(top = m.gap)
-            )
-            placeStats.forEach { row ->
-                Row(
-                    Modifier.fillMaxWidth().padding(top = m.gap / 2),
-                    horizontalArrangement = Arrangement.spacedBy(m.gap * 2)
-                ) {
-                    Text(
-                        text = (row.label?.takeIf { it.isNotBlank() } ?: " unnamed ").trim().uppercase(Locale.getDefault()),
-                        color = palette.numeral,
-                        fontSize = m.label,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = "%d×  ·  %.1f kWh  ·  ₹%.0f".format(row.sessions, row.kwh, row.costInr),
-                        color = palette.dim,
-                        fontSize = m.label
-                    )
-                }
-            }
-        }
-
         LazyColumn(Modifier.fillMaxWidth().padding(top = m.gap)) {
             items(events, key = { it.id }) { e ->
                 // Every session, not only the closed ones. A row is left open precisely when the
@@ -803,15 +762,9 @@ fun ChargingScreen(palette: Palette) {
                         }
                         withContext(Dispatchers.IO) {
                             loaded {
-                                val dao = OdographDb.get(ctx).dao()
-                                dao.allChargeEvents().sortedByDescending { it.startTime } to
-                                    dao.chargePlaceStats()
-                            }.let {
-                                if (it is Loaded.Ready) {
-                                    events = it.value.first
-                                    placeStats = it.value.second
-                                }
-                            }
+                                OdographDb.get(ctx).dao().allChargeEvents()
+                                    .sortedByDescending { it.startTime }
+                            }.let { if (it is Loaded.Ready) events = it.value }
                         }
                     }
                 },
