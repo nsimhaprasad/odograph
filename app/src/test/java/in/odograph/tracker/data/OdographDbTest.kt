@@ -284,6 +284,66 @@ class OdographDbTest {
         }
     }
 
+    /**
+     * The backup on 18 Oct 2026 stopped at 10:28 while the box held drives and a whole charge
+     * after it. Rows SQLite had not yet moved out of its write-ahead log were left behind, because
+     * the snapshot copied the main file alone. Automatic checkpoints are switched off here so that
+     * every row is in the log, which is the state the box is in between checkpoints.
+     */
+    @Test
+    fun `a snapshot carries rows still waiting in the write-ahead log`() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        OdographDb.resetForTests(ctx)
+        try {
+            runBlockingOnThread {
+                OdographDb.get(ctx).openHelper.writableDatabase
+                    .query("PRAGMA wal_autocheckpoint=0").use { it.moveToFirst() }
+            }
+            val id = seedDrivesOnIo(ctx)
+
+            val snap = File(tmpDir.root, "backup.db")
+            runBlockingOnThread { OdographDb.snapshotTo(ctx, snap) }
+
+            assertThat(tripIdsIn(snap)).containsExactly(id)
+        } finally {
+            OdographDb.resetForTests(ctx)
+        }
+    }
+
+    /** The path for a SQLite too old for VACUUM INTO: checkpoint, then copy. Same promise. */
+    @Test
+    fun `the checkpoint-and-copy fallback also carries rows waiting in the log`() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        OdographDb.resetForTests(ctx)
+        try {
+            runBlockingOnThread {
+                OdographDb.get(ctx).openHelper.writableDatabase
+                    .query("PRAGMA wal_autocheckpoint=0").use { it.moveToFirst() }
+            }
+            val id = seedDrivesOnIo(ctx)
+
+            val snap = File(tmpDir.root, "backup.db")
+            runBlockingOnThread { OdographDb.checkpointAndCopy(ctx, snap) }
+
+            assertThat(tripIdsIn(snap)).containsExactly(id)
+        } finally {
+            OdographDb.resetForTests(ctx)
+        }
+    }
+
+    private fun tripIdsIn(file: File): List<Long> {
+        val copy = android.database.sqlite.SQLiteDatabase.openDatabase(
+            file.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY
+        )
+        return try {
+            copy.rawQuery("SELECT id FROM trips", null).use { c ->
+                generateSequence { if (c.moveToNext()) c.getLong(0) else null }.toList()
+            }
+        } finally {
+            copy.close()
+        }
+    }
+
     @Test
     fun `restoring over a good database keeps the rows that survived the swap`() {
         val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
@@ -320,5 +380,25 @@ class OdographDbTest {
         error?.let { throw it }
         @Suppress("UNCHECKED_CAST")
         return result as T
+    }
+
+    /** What the speed curve learns from: frames taken on drives, with both of the car's counters. */
+    @Test
+    fun `driving frames are the recent drive frames that carry the car's counters`() {
+        val dao = db.dao()
+        fun frame(trip: Long, t: Long, odo: Double? = 100.0, used: Double? = 1.0) = dao.insertBattery(
+            BatteryEntity(tripId = trip, t = t, odometerKm = odo, powerUsageSinceLastChargeKwh = used)
+        )
+        frame(trip = 2, t = 5_000L)
+        frame(trip = 1, t = 4_000L)
+        frame(trip = 1, t = 3_000L)
+        frame(trip = -1, t = 3_500L)
+        frame(trip = 1, t = 3_600L, odo = null)
+        frame(trip = 1, t = 3_700L, used = null)
+        frame(trip = 1, t = 500L)
+
+        val rows = dao.drivingFrames(since = 1_000L)
+
+        assertThat(rows.map { it.tripId to it.t }).containsExactly(1L to 3_000L, 1L to 4_000L, 2L to 5_000L)
     }
 }

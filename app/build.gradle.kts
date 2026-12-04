@@ -19,8 +19,8 @@ android {
         applicationId = "in.odograph.tracker"
         minSdk = 26
         targetSdk = 34
-        versionCode = 80
-        versionName = "0.49.2"
+        versionCode = 91
+        versionName = "0.54.0"
     }
 
     // buildConfig so the running app can say which build it is: without it neither the box

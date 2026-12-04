@@ -32,7 +32,12 @@ object TelematicsSchedule {
      * posting a notification each time.
      *
      * The order matters. The rate limit is checked first and applies to everything, including the
-     * first attempt after a reconnect, because it is the rule that protects the account.
+     * first attempt after a reconnect, because it is the rule that protects the account. After a
+     * run of failures [backoffMs] stretches that limit, so a box that keeps failing asks less often.
+     *
+     * The driving screen is on for the whole drive, so it gets its own cadence, [visibleIntervalMs],
+     * rather than the floor: at the floor it was about 700 requests an hour of driving, most of
+     * them answered with the same whole-percent charge level.
      */
     fun shouldAttempt(
         sinceLastCallMs: Long?,
@@ -40,15 +45,37 @@ object TelematicsSchedule {
         screenVisible: Boolean,
         refreshRequested: Boolean,
         heartbeatMs: Long,
-        minIntervalMs: Long
+        minIntervalMs: Long,
+        visibleIntervalMs: Long,
+        backoffMs: Long
     ): Boolean {
-        // Nothing may go out faster than the floor, whatever is asking for it.
-        if (sinceLastAttemptMs != null && sinceLastAttemptMs < minIntervalMs) return false
+        // Nothing may go out faster than the floor or the backoff, whatever is asking for it.
+        val gap = maxOf(minIntervalMs, backoffMs)
+        if (sinceLastAttemptMs != null && sinceLastAttemptMs < gap) return false
 
         // Never connected. Keep trying at the floor's cadence — this is the boot case, and the
         // whole point is that it does not wait for a human to open a screen.
         if (sinceLastCallMs == null) return true
 
-        return screenVisible || refreshRequested || sinceLastCallMs >= heartbeatMs
+        return refreshRequested ||
+            (screenVisible && sinceLastCallMs >= visibleIntervalMs) ||
+            sinceLastCallMs >= heartbeatMs
     }
+
+    /**
+     * How long to hold off after [failures] rounds in a row have failed: nothing for none, then
+     * the floor, doubling each time, never past [capMs]. The shift is clamped, so a box failing all
+     * day settles at the cap instead of overflowing back to no wait at all.
+     */
+    fun backoffMs(failures: Int, floorMs: Long, capMs: Long): Long {
+        if (failures <= 0) return 0L
+        return (floorMs shl (failures - 1).coerceAtMost(16)).coerceAtMost(capMs)
+    }
+
+    /**
+     * [baseMs] moved by up to [spreadMs] either way, so the calls do not land on a fixed beat.
+     * Drawn afresh after every call.
+     */
+    fun jittered(baseMs: Long, spreadMs: Long, random: kotlin.random.Random): Long =
+        baseMs + random.nextLong(-spreadMs, spreadMs + 1)
 }

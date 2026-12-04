@@ -366,4 +366,28 @@ object TripRecovery {
         val avgRate = fills.sumOf { it.costInr!! } / fills.sumOf { it.energyKwh }
         return billable * avgRate
     }
+
+    /**
+     * Prices every closed drive from [fromMs] on again, from the fills as they now stand.
+     *
+     * A drive is priced once, when it closes, from the fills before it. A fill corrected after
+     * that — a start level the box woke past, a bill entered the next day — used to leave every
+     * drive already priced from it untouched: the 10 Oct fast charge, booked at a sixth of its
+     * energy, priced 23 drives at ₹12–14 a kilowatt-hour until it aged out of the window. Measured
+     * and estimated figures are both re-priced, each in its own column.
+     */
+    fun rebillDrives(dao: OdographDao, fromMs: Long = 0L): Int {
+        var rebilled = 0
+        for (trip in dao.closedTrips()) {
+            if (trip.startedAt < fromMs) continue
+            trip.energyKwh?.let { e ->
+                dao.setTripCost(trip.id, driveCost(dao, e, trip.startedAt)?.let { BatteryMath.round2(it) })
+                rebilled++
+            }
+            trip.estimatedEnergyKwh?.let { e ->
+                dao.setEstimatedEnergy(trip.id, e, driveCost(dao, e, trip.startedAt)?.let { BatteryMath.round2(it) })
+            }
+        }
+        return rebilled
+    }
 }

@@ -21,6 +21,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -52,6 +53,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private enum class Tab { DRIVE, TRIPS, ROUTES, CHARGE, INSIGHTS, SETUP }
+
+/** At or above this the car is driving, km/h, and a charge flag from MG is stale. Walking pace. */
+private const val CHARGE_FOCUS_MOVING_KMH = 5.0
 
 @Composable
 fun OdographApp() {
@@ -127,12 +131,38 @@ fun OdographApp() {
         }
     }
 
-    // The MG battery tile lives on the drive screen. While it is visible the poller may run its
-    // normal cadence; entering the screen also asks for a fresh sample immediately.
-    LaunchedEffect(tab) {
-        TripRecorderService.setTelematicsScreenVisible(tab == Tab.DRIVE)
-        if (tab == Tab.DRIVE) TripRecorderService.requestTelematicsRefresh()
+    // The MG battery tile lives on the drive screen, and a charge in progress on the charge
+    // screen. While either is in view the poller may run its normal cadence; entering one also
+    // asks for a fresh sample immediately. The charge screen earns the cadence while a charger is
+    // plugged in, not only once it is charging, so the start of the charge lands within one poll;
+    // unplugged, its history is the same whether MG is asked every two minutes or every five.
+    val plug = plugState(live.batteryCharging, live.batteryPluggedIn)
+    val chargeLive = chargeWantsLivePolling(plug)
+    LaunchedEffect(tab, chargeLive) {
+        TripRecorderService.setTelematicsScreenVisible(tab == Tab.DRIVE || (tab == Tab.CHARGE && chargeLive))
+        if (tab == Tab.DRIVE || tab == Tab.CHARGE) TripRecorderService.requestTelematicsRefresh()
     }
+
+    // The charge comes to the driver instead of waiting on a tab nobody opens: see ChargeFocus.
+    // Choosing a tab by hand hands the screen back to the driver, so unplugging leaves it alone.
+    var lastPlug by remember { mutableStateOf<PlugState?>(null) }
+    var openedByCharge by remember { mutableStateOf(false) }
+    LaunchedEffect(plug) {
+        val moving = mpsToKmh(live.speedMps) >= CHARGE_FOCUS_MOVING_KMH
+        when (chargeTabMove(lastPlug, plug, openedByCharge, moving)) {
+            ChargeTabMove.OPEN_CHARGE -> if (tab != Tab.CHARGE) {
+                tab = Tab.CHARGE
+                openedByCharge = true
+            }
+            ChargeTabMove.BACK_TO_DRIVE -> {
+                if (tab == Tab.CHARGE) tab = Tab.DRIVE
+                openedByCharge = false
+            }
+            ChargeTabMove.STAY -> Unit
+        }
+        if (plug != null) lastPlug = plug
+    }
+    val choose: (Tab) -> Unit = { tab = it; openedByCharge = false }
 
     // A charge the car locked and nobody priced comes back here, the moment the app is open
     // again. The durable reminder row (raised on the fast session's unpriced close) surfaces
@@ -161,12 +191,12 @@ fun OdographApp() {
                 horizontalArrangement = Arrangement.spacedBy(m.gap / 2),
                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
             ) {
-                Chip("DRIVE", tab == Tab.DRIVE, palette, m) { tab = Tab.DRIVE }
-                Chip("TRIPS", tab == Tab.TRIPS, palette, m) { tab = Tab.TRIPS }
-                Chip("ROUTES", tab == Tab.ROUTES, palette, m) { tab = Tab.ROUTES }
-                Chip("CHARGE", tab == Tab.CHARGE, palette, m) { tab = Tab.CHARGE }
-                Chip("INSIGHTS", tab == Tab.INSIGHTS, palette, m) { tab = Tab.INSIGHTS }
-                Chip("SETUP", tab == Tab.SETUP, palette, m) { tab = Tab.SETUP }
+                Chip("DRIVE", tab == Tab.DRIVE, palette, m) { choose(Tab.DRIVE) }
+                Chip("TRIPS", tab == Tab.TRIPS, palette, m) { choose(Tab.TRIPS) }
+                Chip("ROUTES", tab == Tab.ROUTES, palette, m) { choose(Tab.ROUTES) }
+                Chip("CHARGE", tab == Tab.CHARGE, palette, m) { choose(Tab.CHARGE) }
+                Chip("INSIGHTS", tab == Tab.INSIGHTS, palette, m) { choose(Tab.INSIGHTS) }
+                Chip("SETUP", tab == Tab.SETUP, palette, m) { choose(Tab.SETUP) }
                 if (tab == Tab.DRIVE) {
                     Chip(if (detailed) "DETAILED" else "DRIVER", true, palette, m) {
                         detailed = !detailed
@@ -190,7 +220,10 @@ fun OdographApp() {
                 if (detailed) {
                     DetailScreen(live, smoothed, route, slowestKmMps, showTiles, direction, palette)
                 } else {
-                    DriverScreen(live, smoothed, direction, palette)
+                    // The battery's ions and the charging pulse run here, on the car's screen only.
+                    CompositionLocalProvider(LocalAmbientMotion provides true) {
+                        DriverScreen(live, smoothed, direction, palette)
+                    }
                 }
             Tab.TRIPS -> TripListScreen(showTiles, palette)
             Tab.ROUTES -> RoutesScreen(palette)

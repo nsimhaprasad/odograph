@@ -1,5 +1,6 @@
 package `in`.odograph.tracker.core
 
+import `in`.odograph.tracker.data.ChargeEventEntity
 import `in`.odograph.tracker.data.OdographDao
 import `in`.odograph.tracker.data.TripEntity
 
@@ -402,6 +403,98 @@ object TripRepair {
         return Deduped(examined, removed)
     }
 
+    /**
+     * Puts back together the charges the box booked as two because the car stopped charging for a
+     * moment and started again where it stood.
+     *
+     * The ledger now carries such a charge on as one session; these are the ones it split before
+     * it knew to. The 1 Nov 2026 fast charge is the case: 51→83% priced by the driver at the whole
+     * ₹437 bill, then 83→97% priced again at the default rate, ₹617 on the screen for a ₹437
+     * charge. Same rule as the ledger: two watched sessions one after the other, the second begun
+     * within [BatteryMath.CHARGE_REJOIN_GAP_MS] of the first ending, and the car's odometer reading the
+     * same at both. Without an odometer reading on each side nothing says the car stayed put, and
+     * the pair is left as it is.
+     *
+     * The later half folds into the earlier, which keeps its id, its place and the sheet row the
+     * backup already has. What the driver entered for either half stands for the whole; a bill
+     * entered for each is two bills paid, and they add up.
+     */
+    fun joinInterruptedCharges(dao: OdographDao, capacityKwh: Double, homeRateInr: Double, outsideRateInr: Double): Int {
+        val sessions = dao.allChargeEvents().toMutableList()
+        var joined = 0
+        var i = 0
+        while (i < sessions.size - 1) {
+            val a = sessions[i]
+            val b = sessions[i + 1]
+            if (!sameCharge(dao, a, b)) {
+                i++
+                continue
+            }
+            val whole = joined(a, b, capacityKwh, homeRateInr, outsideRateInr)
+            dao.advanceChargeEvent(
+                a.id, whole.endTime!!, whole.endSoc, whole.energyKwh, whole.peakPowerKw,
+                whole.samplesTotal, whole.samplesAbove
+            )
+            dao.setChargeEdit(
+                a.id, whole.energyKwh, whole.deliveredKwh, whole.kind!!, whole.enteredRateInr,
+                whole.enteredBillInr, whole.gstRatePct, whole.costInr
+            )
+            dao.deleteChargeEvent(b.id)
+            dao.deleteReminderFor(b.id)
+            // Stay on the joined session: a charge interrupted twice has a third part to take in.
+            sessions[i] = whole
+            sessions.removeAt(i + 1)
+            joined++
+        }
+        return joined
+    }
+
+    private fun sameCharge(dao: OdographDao, a: ChargeEventEntity, b: ChargeEventEntity): Boolean {
+        if (a.kind == null || b.kind == null || a.reconstructed || b.reconstructed) return false
+        val ended = a.endTime ?: return false
+        if (b.startTime < ended || b.startTime - ended > BatteryMath.CHARGE_REJOIN_GAP_MS) return false
+        val before = dao.carOdoKmAt(ended) ?: return false
+        // Where the second charge began: its first reading, which may be stamped a moment after
+        // the session opened (a frame takes the fix's time, rounded to the second; the session
+        // the poll's). The car does not move while it charges, so any reading in it will do; one
+        // from just after the first ended might be the start of a drive back to the charger.
+        val from = maxOf(ended + 1, b.startTime - FRAME_STAMP_SLACK_MS)
+        val after = dao.firstCarOdoKmIn(from, b.endTime ?: b.startTime) ?: return false
+        return kotlin.math.abs(after - before) < BatteryMath.CHARGE_REJOIN_MAX_MOVED_KM
+    }
+
+    /** How far a frame's time may sit from the poll that wrote it. */
+    private const val FRAME_STAMP_SLACK_MS = 60_000L
+
+    private fun joined(
+        a: ChargeEventEntity, b: ChargeEventEntity, capacityKwh: Double, homeRateInr: Double, outsideRateInr: Double
+    ): ChargeEventEntity {
+        val energy = if (a.startSoc != null && b.endSoc != null) {
+            BatteryMath.round2(BatteryMath.rechargeEnergyKwh(a.startSoc, b.endSoc, capacityKwh))
+        } else BatteryMath.round2(a.energyKwh + b.energyKwh)
+        val peak = maxOf(a.peakPowerKw ?: 0.0, b.peakPowerKw ?: 0.0)
+        val total = a.samplesTotal + b.samplesTotal
+        val above = a.samplesAbove + b.samplesAbove
+        // A kind both halves agree on stands, even one the driver set by hand; otherwise the
+        // evidence of the whole decides.
+        val kind = if (a.kind == b.kind) a.kind!! else BatteryMath.chargeKind(
+            peak, energy, a.startTime, b.endTime ?: a.startTime, total, above
+        ).ordinal
+        val bill = listOfNotNull(a.enteredBillInr, b.enteredBillInr).takeIf { it.isNotEmpty() }?.sum()
+        val rate = a.enteredRateInr ?: b.enteredRateInr
+        val gst = a.gstRatePct ?: b.gstRatePct
+        val delivered = listOfNotNull(a.deliveredKwh, b.deliveredKwh).takeIf { it.isNotEmpty() }?.sum()
+        val entered = BatteryMath.sessionCostInr(energy, delivered, rate, bill, gst)
+        val cost = BatteryMath.round2(
+            entered ?: energy * if (kind == BatteryMath.ChargeKind.FAST.ordinal) outsideRateInr else homeRateInr
+        )
+        return a.copy(
+            endTime = b.endTime, endSoc = b.endSoc, energyKwh = energy, peakPowerKw = peak,
+            samplesTotal = total, samplesAbove = above, kind = kind, enteredRateInr = rate,
+            enteredBillInr = bill, gstRatePct = gst, deliveredKwh = delivered, costInr = cost
+        )
+    }
+
     /** What thinning the stored tracks did. */
     data class Thinned(val drives: Int, val pointsRemoved: Int)
 
@@ -422,5 +515,185 @@ object TripRepair {
             if (n > 0) { drives++; removed += n }
         }
         return Thinned(drives, removed)
+    }
+
+    /**
+     * Removes the drives a boot clock invented: no distance, dated before the clock could be real.
+     *
+     * The box boots believing it is 15 November 2025 until GNSS corrects it, and two rows opened
+     * on that clock went nowhere and stayed in the history as "0 km" drives. A drive that did
+     * cover ground is left for [repairStaleStarts] to re-date, never deleted for its date alone.
+     */
+    fun removeBootClockPhantoms(dao: OdographDao): Int {
+        var removed = 0
+        for (trip in dao.closedTrips()) {
+            if (trip.startedAt >= MIN_PLAUSIBLE_WALL_MS || trip.distanceM >= FRAGMENT_MAX_M) continue
+            dao.deleteTrip(trip.id)
+            dao.deletePointsFor(trip.id)
+            dao.deleteBatteryFor(trip.id)
+            removed++
+        }
+        return removed
+    }
+
+    /**
+     * The most a drive can use and still have gone nowhere, kW·h. The smallest energy the
+     * efficiency figures will divide by: below it the reading is a step or two of charge level.
+     */
+    const val FRAGMENT_MAX_KWH = BatteryMath.MIN_EFFICIENCY_ENERGY_KWH
+
+    /** The furthest the car's own trip counter can have gone in a drive that went nowhere, km. */
+    const val FRAGMENT_MAX_CAR_KM = 0.5
+
+    /**
+     * Whether a closed drive went nowhere: the box switching on in a parked car, or a parking
+     * manoeuvre split off the end of the drive before it.
+     *
+     * All three witnesses have to agree. The track alone is not enough — a drive in a basement or
+     * through a long tunnel can have almost no usable fix and still be a drive, and the car's own
+     * counters or the charge it used then say so.
+     */
+    fun isFragment(trip: TripEntity): Boolean =
+        trip.endedAt != null &&
+            trip.distanceM < FRAGMENT_MAX_M &&
+            (trip.energyKwh ?: 0.0) < FRAGMENT_MAX_KWH &&
+            (trip.carDistanceKm ?: 0.0) < FRAGMENT_MAX_CAR_KM
+
+    /**
+     * Removes the drives that went nowhere, keeping the charge levels the box read during them.
+     *
+     * Nineteen were in the history by 23 Oct 2026: the box on for seven hours beside a charger,
+     * the car creeping 21 m into a parking bay a second after the drive that brought it there.
+     * The arrival rule cannot tell those from the start of a drive while they are happening, and
+     * the shredded runs among them were stitched back long ago, so what is left is noise in every
+     * list and every sum. The frames were real readings of a parked car and stay, as parked ones.
+     */
+    fun removeFragments(dao: OdographDao): Int {
+        var removed = 0
+        for (trip in dao.closedTrips()) {
+            if (!isFragment(trip)) continue
+            dao.moveBatteryTo(trip.id, PARKED)
+            dao.deletePointsFor(trip.id)
+            dao.deleteTrip(trip.id)
+            removed++
+        }
+        return removed
+    }
+
+    /** The trip id parked frames are filed under. */
+    private const val PARKED = -1L
+
+    /**
+     * How long before a fill the level before it is still where that fill began.
+     *
+     * The two fills this was written for were 6 and 29 minutes after their last resting reading.
+     * Past half a day the car may have been driven or charged with nothing watching, and that
+     * reading says nothing about this plug-in.
+     */
+    const val FILL_ANCHOR_MAX_GAP_MS = 12 * 3_600_000L
+
+    /**
+     * Re-anchors fills the box woke into to the level the car was at before the plug went in.
+     *
+     * Before the ledger learned to start a session from the last known level (10 Oct 2026), a
+     * session opened at whatever the charge had reached when the box first saw it. The 10 Oct fast
+     * charge ran 51% to 98% and was booked as 90% to 98%: a sixth of its energy, under the whole
+     * of its ₹462 bill, which priced it at ₹112 a kilowatt-hour. A bill or tariff the driver
+     * entered stands; the kilowatt-hours it is divided by are what is corrected.
+     *
+     * Left alone: a fill that another fill accounts for the rise before (counting it twice), and
+     * one whose last resting reading is too old to say where it began.
+     */
+    fun restoreFillStarts(dao: OdographDao, capacityKwh: Double, homeRateInr: Double, outsideRateInr: Double): Int {
+        val all = dao.allChargeEvents()
+        var restored = 0
+        for (f in all) {
+            val kind = f.kind ?: continue
+            val start = f.startSoc ?: continue
+            val end = f.endSoc ?: continue
+            val before = dao.lastRestingSocBefore(f.startTime) ?: continue
+            val level = before.socPercent ?: continue
+            if (start - level <= ChargeReconciler.NOISE_PERCENT) continue
+            if (f.startTime - before.t > FILL_ANCHOR_MAX_GAP_MS) continue
+            val accountedFor = all.any { o ->
+                o.id != f.id && o.endTime != null && o.endTime > before.t && o.endTime <= f.startTime
+            }
+            if (accountedFor) continue
+
+            val energy = BatteryMath.round2(BatteryMath.rechargeEnergyKwh(level, end, capacityKwh))
+            val entered = BatteryMath.sessionCostInr(
+                energy, f.deliveredKwh, f.enteredRateInr, f.enteredBillInr, f.gstRatePct
+            )
+            val cost = BatteryMath.round2(
+                entered ?: energy * if (kind == BatteryMath.ChargeKind.FAST.ordinal) outsideRateInr else homeRateInr
+            )
+            dao.setChargeEdit(
+                f.id, energy, f.deliveredKwh, kind, f.enteredRateInr, f.enteredBillInr, f.gstRatePct, cost
+            )
+            dao.setChargeSoc(f.id, level, end)
+            restored++
+        }
+        return restored
+    }
+
+    /** A drive that stood this long after arriving was closed before the dwell was trimmed. */
+    const val OVERNIGHT_DWELL_MS = 15 * 60_000L
+
+    /**
+     * Ends drives that were recorded on through the night at the moment they arrived.
+     *
+     * Drives closed before the trailing dwell was trimmed (build 78) end when the recorder
+     * stopped, not when the car did: home at 00:30, the drive over at 08:03 because the box stayed
+     * up through the overnight charge, and that charge filed under the drive. The end, the
+     * duration and the energy are taken to the arrival, the first fix at rest. Distance is kept:
+     * it was measured from the full track, which has since been thinned, and a dwell adds none.
+     */
+    fun trimOvernightDwells(dao: OdographDao, capacityKwh: Double): Int {
+        var trimmed = 0
+        for (trip in dao.closedTrips()) {
+            val endedAt = trip.endedAt ?: continue
+            if ((endedAt - trip.startedAt) / 1000 - trip.movingS < OVERNIGHT_DWELL_MS / 1000) continue
+            val points = dao.pointsFor(trip.id)
+            val lastMoving = points.indexOfLast { it.speedMps >= Arrival.STILL_SPEED_MPS }
+            if (lastMoving !in 0 until points.lastIndex) continue
+            val arrival = points[lastMoving + 1].t
+            if (endedAt - arrival < OVERNIGHT_DWELL_MS) continue
+
+            dao.finishTrip(
+                trip.id, arrival, trip.distanceM, (arrival - trip.startedAt) / 1000, trip.movingS,
+                trip.maxSpeedMps, trip.avgSpeedMps, trip.slowestKmMps, trip.elevGainM, trip.elevLossM
+            )
+            val frames = dao.batteryRangeFor(trip.id).filter { it.t <= arrival + 60_000L }
+            val energy = if (frames.isEmpty()) null else BatteryMath.driveEnergyKwh(frames, capacityKwh, trip.distanceM)
+            if (energy == null) {
+                dao.clearEnergy(trip.id)
+            } else {
+                dao.setChargeSummary(trip.id, frames.first().socPercent, frames.last().socPercent, energy)
+            }
+            trimmed++
+        }
+        return trimmed
+    }
+
+    /**
+     * Measures again the drives whose first or last frame was already charging.
+     *
+     * A drive closed before charging frames at its ends were left out (60f9471) counted the
+     * charger's power as energy it used: a 177 km drive that pulled into a fast charger was booked
+     * at 31.47 kWh for a pack that fell 27. Only the energy is rewritten, by the rule a drive is
+     * closed with today; a drive that rule cannot measure keeps what it has rather than losing it.
+     */
+    fun remeasureChargerEndedDrives(dao: OdographDao, capacityKwh: Double): Int {
+        var remeasured = 0
+        for (trip in dao.closedTrips()) {
+            val stored = trip.energyKwh ?: continue
+            val frames = dao.batteryRangeFor(trip.id)
+            if (frames.isEmpty() || (frames.first().charging != true && frames.last().charging != true)) continue
+            val energy = BatteryMath.driveEnergyKwh(frames, capacityKwh, trip.distanceM) ?: continue
+            if (kotlin.math.abs(energy - stored) < 0.01) continue
+            dao.setChargeSummary(trip.id, null, null, energy)
+            remeasured++
+        }
+        return remeasured
     }
 }

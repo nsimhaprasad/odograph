@@ -106,6 +106,10 @@ private fun configuredMap(ctx: android.content.Context) = org.osmdroid.views.Map
         userAgentValue = "Odograph/0.1 (personal drive tracker)"
         osmdroidBasePath = ctx.getExternalFilesDir("osmdroid")
         osmdroidTileCache = ctx.getExternalFilesDir("osmdroid/tiles")
+        // osmdroid keeps up to 600 MB of tiles by default, far more than this box's own data.
+        // A hundred megabytes holds the routes actually looked at; it trims back to eighty.
+        tileFileSystemCacheMaxBytes = 100L * 1024 * 1024
+        tileFileSystemCacheTrimBytes = 80L * 1024 * 1024
     }
     setTileSource(TileSourceFactory.MAPNIK)
     // The projection link returns single touches only, so pinch zoom is unusable.

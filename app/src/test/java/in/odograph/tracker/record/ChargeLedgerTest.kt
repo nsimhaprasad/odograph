@@ -77,6 +77,46 @@ class ChargeLedgerTest {
         )
     }
 
+    /**
+     * The Oct 10 shape, woken into more than once: the last drive ended at 51%, the car went on a
+     * fast charger with the box off, and the driver got in twice mid-charge. Each wake sees one
+     * charging frame and the box dies again. However many times that happens, it is one fill from
+     * 51% — not a stub from wherever the first wake happened to land.
+     */
+    @Test
+    fun `several wakes during one charge still book it from where it began`() {
+        frame(soc = 51.0, charging = false, power = 0.0, now = 0L)            // the drive ends
+        frame(soc = 70.0, charging = true, power = 28.0, now = 30 * min)      // first wake
+        frame(soc = 85.0, charging = true, power = 28.0, now = 45 * min)      // second wake
+        frame(soc = 100.0, charging = false, power = 0.0, now = 3 * 60 * min) // next morning
+
+        val s = sessions().single()
+        assertThat(s.startSoc).isEqualTo(51.0)
+        assertThat(s.endSoc).isEqualTo(100.0)
+        assertThat(s.kind).isEqualTo(BatteryMath.ChargeKind.FAST.ordinal)
+    }
+
+    /**
+     * Same charge, but the car moves before the MG link answers: motion closes the session at the
+     * last level the box saw, and the first frame of the drive then says the pack is fuller than
+     * that. The rest of the fill must join the same session rather than become a second one.
+     */
+    @Test
+    fun `several wakes then driving off before the car reports still book one fill`() {
+        frame(soc = 51.0, charging = false, power = 0.0, now = 0L)
+        frame(soc = 70.0, charging = true, power = 28.0, now = 30 * min)
+        frame(soc = 85.0, charging = true, power = 28.0, now = 45 * min)
+        val driveStart = 3 * 60 * min
+        ledger().endByDriving(driveStart)
+        db.dao().startTrip(driveStart)
+        frame(soc = 100.0, charging = false, power = 0.0, now = driveStart + 2 * min)
+
+        val s = sessions().single()
+        assertThat(s.startSoc).isEqualTo(51.0)
+        assertThat(s.endSoc).isEqualTo(100.0)
+        assertThat(s.kind).isEqualTo(BatteryMath.ChargeKind.FAST.ordinal)
+    }
+
     @Test
     fun `a charge watched from the start ignores the last-known level`() {
         val led = ledger()
@@ -182,8 +222,12 @@ class ChargeLedgerTest {
         )
     }
 
+    /**
+     * Nothing here says the car stayed where it was: no frame carried the odometer. Without that
+     * the two halves cannot be told from two charges, so they stay as the box saw them.
+     */
     @Test
-    fun `a pause mid charge reads as two sessions, both slow, never merged across the pause`() {
+    fun `a pause with nothing to say the car stayed put stays two sessions`() {
         val dao = db.dao()
         val led = ledger()
         led.observe(true, 20.0, 3.0, 0L)
@@ -200,6 +244,80 @@ class ChargeLedgerTest {
             BatteryMath.round2(BatteryMath.rechargeEnergyKwh(20.0, 30.0, BatteryMath.DEFAULT_CAPACITY_KWH)) +
             BatteryMath.round2(BatteryMath.rechargeEnergyKwh(30.0, 40.0, BatteryMath.DEFAULT_CAPACITY_KWH))
         )
+    }
+
+    // ------------------------------------------------- a charge interrupted without moving
+
+    /** A frame as the poller writes it, with the car's own odometer. */
+    private fun frame(t: Long, soc: Double, charging: Boolean, odo: Double?) =
+        `in`.odograph.tracker.data.BatteryEntity(
+            tripId = -1, t = t, socPercent = soc, charging = charging, odometerKm = odo
+        )
+
+    /** One poll: the frame written first, then handed to the ledger, as the recorder does both. */
+    private fun charge(
+        led: ChargeLedger, t: Long, soc: Double, charging: Boolean, kw: Double, odo: Double?
+    ): ChargeLedger.Change {
+        db.dao().insertBattery(frame(t - 500L, soc, charging, odo))
+        return led.observe(charging, soc, kw, t, odometerKm = odo)
+    }
+
+    private val eight11 = (8 * 60 + 11) * min
+
+    /**
+     * 1 Nov 2026 at a fast charger. The box saw the charge stop at 08:22 with the car at 83%, the
+     * driver priced that part at ₹437 — the whole bill — and the charge carried on at 08:34 to 97%.
+     * It was booked as two sessions and the second priced again at ₹25 a unit, so the charge
+     * screen said ₹617 for a ₹437 charge. The car never moved: it is one charge.
+     */
+    @Test
+    fun `a charge that stops and starts again without the car moving is one charge`() {
+        val led = ledger()
+        charge(led, eight11, 51.0, true, 30.0, odo = 21_212.0)
+        charge(led, eight11 + 6 * min, 70.0, true, 30.0, odo = 21_212.0)
+        charge(led, eight11 + 11 * min, 83.0, true, 30.0, odo = 21_212.0)
+        val first = charge(led, eight11 + 11 * min + 30_000, 83.0, false, 0.0, odo = 21_212.0)
+        db.dao().setChargeCost((first as ChargeLedger.Change.Closed).event.id, null, 437.0, null, 437.0)
+
+        val resumed = charge(led, eight11 + 23 * min, 83.0, true, 30.0, odo = 21_212.0)
+        charge(led, eight11 + 32 * min, 97.0, true, 30.0, odo = 21_212.0)
+        charge(led, eight11 + 33 * min, 97.0, false, 0.0, odo = 21_212.0)
+
+        assertThat(resumed).isInstanceOf(ChargeLedger.Change.Resumed::class.java)
+        val s = sessions().single()
+        assertThat(s.startSoc).isEqualTo(51.0)
+        assertThat(s.endSoc).isEqualTo(97.0)
+        assertThat(s.energyKwh).isEqualTo(
+            BatteryMath.round2(BatteryMath.rechargeEnergyKwh(51.0, 97.0, BatteryMath.DEFAULT_CAPACITY_KWH))
+        )
+        assertThat(s.kind).isEqualTo(BatteryMath.ChargeKind.FAST.ordinal)
+        assertThat(s.costInr).`as`("the bill covers the whole charge").isEqualTo(437.0)
+    }
+
+    @Test
+    fun `a charge after the car has been driven is a new charge`() {
+        val led = ledger()
+        charge(led, eight11, 51.0, true, 30.0, odo = 21_212.0)
+        charge(led, eight11 + 11 * min, 83.0, true, 30.0, odo = 21_212.0)
+        charge(led, eight11 + 12 * min, 83.0, false, 0.0, odo = 21_212.0)
+        charge(led, eight11 + 40 * min, 78.0, true, 30.0, odo = 21_226.0)
+        charge(led, eight11 + 50 * min, 95.0, true, 30.0, odo = 21_226.0)
+        charge(led, eight11 + 51 * min, 95.0, false, 0.0, odo = 21_226.0)
+
+        assertThat(sessions()).hasSize(2)
+    }
+
+    /** Hours later at the same spot is a charge of its own, with a bill of its own. */
+    @Test
+    fun `a charge resumed hours later is a new charge`() {
+        val led = ledger()
+        charge(led, eight11, 51.0, true, 30.0, odo = 21_212.0)
+        charge(led, eight11 + 11 * min, 83.0, true, 30.0, odo = 21_212.0)
+        charge(led, eight11 + 12 * min, 83.0, false, 0.0, odo = 21_212.0)
+        charge(led, eight11 + 12 * min + BatteryMath.CHARGE_REJOIN_GAP_MS + min, 83.0, true, 30.0, odo = 21_212.0)
+        charge(led, eight11 + 12 * min + BatteryMath.CHARGE_REJOIN_GAP_MS + 10 * min, 95.0, false, 0.0, odo = 21_212.0)
+
+        assertThat(sessions()).hasSize(2)
     }
 
     @Test
@@ -406,6 +524,20 @@ class ChargeLedgerTest {
 
         assertThat(change).isEqualTo(ChargeLedger.Change.None)
         assertThat(sessions()).isEmpty()
+    }
+
+    /**
+     * One telematics frame, in the recorder's order: the level before it is read first, the frame
+     * is written, then the session stream sees it and the ledger is reconciled against that level.
+     */
+    private fun frame(soc: Double, charging: Boolean, power: Double, now: Long) {
+        val before = db.dao().lastSocBefore(now)?.let { row ->
+            row.socPercent?.let { `in`.odograph.tracker.core.ChargeReconciler.Reading(it, row.t) }
+        }
+        db.dao().insertBattery(battery(t = now - 500L, soc = soc))
+        val led = ledger()
+        led.observe(charging, soc, power, now, before?.socPercent)
+        led.reconcileWithSoc(before, soc, charging, now)
     }
 
     private fun battery(t: Long, soc: Double) = `in`.odograph.tracker.data.BatteryEntity(

@@ -4,6 +4,8 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import `in`.odograph.tracker.core.BatteryMath
 import `in`.odograph.tracker.core.MgFixtures
+import `in`.odograph.tracker.core.SpeedRange
+import `in`.odograph.tracker.data.BatteryEntity
 import `in`.odograph.tracker.data.ChargeEventEntity
 import `in`.odograph.tracker.data.OdographDao
 import `in`.odograph.tracker.data.OdographDb
@@ -127,17 +129,6 @@ class LiveRangeReadoutTest {
         assertThat(r.tripCostInr!!).isCloseTo(16.0, within(0.01))
     }
 
-    @Test
-    fun `lifetime energy counts every instrumented drive`() {
-        closedDrive(1_000_000L, km = 25.0, kwh = 4.0)
-        closedDrive(5_000_000L, km = 25.0, kwh = 3.5)
-        val open = dao.startTrip(9_000_000L)
-
-        val r = readout(open, 1_000.0, energy = null)
-
-        assertThat(r.totalKwh).isCloseTo(7.5, within(0.01))
-    }
-
     // ------------------------------------------------- the prediction holds still
 
     /**
@@ -191,5 +182,127 @@ class LiveRangeReadoutTest {
         assertThat(r.rangeAtFullKm!!).isCloseTo(capacity / 16.0 * 100.0, within(2.0))
         assertThat(r.smartRangeKm).isNotNull()
         assertThat(r.tripCostInr).`as`("nothing to bill without a drive").isNull()
+    }
+
+    // ---- range by speed ----
+
+    /** Town at 13 kWh/100 km, highway at 15 near 80 and 18 near 105: the shape this car has. */
+    private val curve = SpeedRange.learn(
+        List(40) { SpeedRange.Stretch(28.0, 5.0, 0.65) } +
+            List(40) { SpeedRange.Stretch(80.0, 5.0, 0.75) } +
+            List(40) { SpeedRange.Stretch(105.0, 5.0, 0.90) }
+    )!!
+
+    /** The open drive's frames: [minutes] at [kmh] using [kwhPerMinute], one a minute, ending at [end]. */
+    private fun driving(trip: Long, minutes: Int, kmh: Double, end: Long = 50_000_000L, kwhPerMinute: Double = 0.1) {
+        (0..minutes).forEach { k ->
+            dao.insertBattery(
+                BatteryEntity(
+                    tripId = trip, t = end - (minutes - k) * 60_000L, socPercent = 60.0, charging = false,
+                    odometerKm = 20_000.0 + kmh / 60.0 * k, powerUsageSinceLastChargeKwh = 5.0 + k * kwhPerMinute
+                )
+            )
+        }
+    }
+
+    private fun bySpeed(tripId: Long, soc: Double = 60.0) =
+        LiveRangeReadout.compute(
+            dao, tripId, 30_000.0, soc, MgFixtures.charge(soc = soc, rangeKm = 200.0),
+            capacity, accuracy = null, energy = 4.0, curve = curve
+        )
+
+    /** Parked, or not yet under way: town, because that is where every drive starts. */
+    @Test
+    fun `with no drive open the range is the town figure`() {
+        val r = bySpeed(tripId = -1L)
+
+        assertThat(r.rangeAtFullKm!!).isCloseTo(capacity / 13.0 * 100.0, within(0.5))
+        assertThat(r.smartRangeKm!!).isCloseTo(capacity * 0.6 / 13.0 * 100.0, within(0.5))
+        assertThat(r.atSpeedKmh).isNull()
+    }
+
+    /** The Saturday morning: the commute's figure would promise what the motorway cannot give. */
+    @Test
+    fun `on the highway the range is quoted at the speed being driven`() {
+        val open = dao.startTrip(40_000_000L)
+        driving(open, minutes = 12, kmh = 105.0)
+
+        val r = bySpeed(open)
+
+        assertThat(r.atSpeedKmh!!).isCloseTo(105.0, within(0.5))
+        assertThat(r.rangeAtFullKm!!).isCloseTo(capacity / curve.kwhPer100KmAt(105.0) * 100.0, within(0.5))
+        assertThat(r.rangeAtFullKm!!).isLessThan(capacity / 15.0 * 100.0)
+    }
+
+    @Test
+    fun `in town traffic a drive is quoted the town figure`() {
+        val open = dao.startTrip(40_000_000L)
+        driving(open, minutes = 12, kmh = 25.0)
+
+        val r = bySpeed(open)
+
+        assertThat(r.atSpeedKmh).isNull()
+        assertThat(r.rangeAtFullKm!!).isCloseTo(capacity / 13.0 * 100.0, within(0.5))
+    }
+
+    /** What to plan on before setting off, either way, whichever kind of week it has been. */
+    @Test
+    fun `both plan figures are always given`() {
+        val r = bySpeed(tripId = -1L)
+
+        assertThat(r.townAtFullKm!!).isCloseTo(capacity / 13.0 * 100.0, within(0.5))
+        assertThat(r.highwayAtFullKm!!).isCloseTo(capacity / 16.5 * 100.0, within(0.5))
+    }
+
+    /** A hot afternoon on the highway: what this drive is costing moves the range, within limits. */
+    @Test
+    fun `a drive costing more than its speeds usually do brings the range down`() {
+        val open = dao.startTrip(40_000_000L)
+        val usual = 105.0 / 60.0 * curve.kwhPer100KmAt(105.0) / 100.0
+        driving(open, minutes = 20, kmh = 105.0, kwhPerMinute = usual * 1.2)
+
+        val r = bySpeed(open)
+
+        assertThat(r.todayFactor).isLessThan(0.95)
+        assertThat(r.smartRangeKm!!)
+            .isCloseTo(capacity * 0.6 / curve.kwhPer100KmAt(105.0) * 100.0 * r.todayFactor, within(0.5))
+    }
+
+    /** What the views beside the dial draw: this drive's stretches and its charge, km by km. */
+    @Test
+    fun `an open drive's readout carries its stretches and its charge across the drive`() {
+        val open = dao.startTrip(40_000_000L)
+        driving(open, minutes = 20, kmh = 105.0)
+
+        val r = bySpeed(open)
+
+        assertThat(r.stretches.sumOf { it.km }).isCloseTo(105.0 / 3.0, within(0.1))
+        assertThat(r.trace.first().km).isEqualTo(0.0)
+        assertThat(r.trace.last().km).isCloseTo(105.0 / 3.0, within(0.1))
+    }
+
+    @Test
+    fun `parked, there are no stretches and no trace`() {
+        val r = bySpeed(tripId = -1L)
+
+        assertThat(r.stretches).isEmpty()
+        assertThat(r.trace).isEmpty()
+    }
+
+    @Test
+    fun `parked, there is no today to go by`() {
+        assertThat(bySpeed(tripId = -1L).todayFactor).isEqualTo(1.0)
+    }
+
+    @Test
+    fun `without a speed curve there are no plan figures and the rolling range stands`() {
+        repeat(BatteryMath.MIN_TRIPS_FOR_REAL_ESTIMATE) {
+            closedDrive(1_000_000L + it * 3_600_000L, km = 25.0, kwh = 4.0)
+        }
+        val r = readout(tripId = -1L, distanceM = 0.0, energy = null)
+
+        assertThat(r.townAtFullKm).isNull()
+        assertThat(r.highwayAtFullKm).isNull()
+        assertThat(r.rangeAtFullKm!!).isCloseTo(capacity / 16.0 * 100.0, within(1.0))
     }
 }

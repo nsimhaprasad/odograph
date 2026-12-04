@@ -363,3 +363,25 @@ data class PriceReminderEntity(
     /** Set when the driver declines (IGNORE); null means still owed an answer. */
     val ignoredAt: Long? = null
 )
+
+/**
+ * What the sheet was last sent for one row, so the backup can follow the box's corrections.
+ *
+ * The export used to send each drive and charge once, behind an id watermark, and nothing the box
+ * learned afterwards ever followed: a repair, an estimate filled in, a charge priced and every
+ * drive re-billed from it all stayed on the box. Keeping a digest of each row as it went up lets
+ * an export send exactly the rows whose sheet copy no longer matches, however old they are.
+ */
+@Entity(tableName = "docs_sent", primaryKeys = ["kind", "rowId"])
+data class DocsSentEntity(
+    /** Which table the row is from: [TRIP] or [CHARGE]. */
+    val kind: String,
+    val rowId: Long,
+    /** A digest of the row exactly as it was uploaded. */
+    val fingerprint: Long
+) {
+    companion object {
+        const val TRIP = "trip"
+        const val CHARGE = "charge"
+    }
+}

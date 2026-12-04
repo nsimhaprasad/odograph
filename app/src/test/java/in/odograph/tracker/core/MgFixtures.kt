@@ -197,7 +197,6 @@ object MgFixtures {
         mgBatteryRangeKm = carRangeKm,
         odoDriftKm = odoDriftKm,
         odoKm = if (wide) 999_999.0 else ODO_KM,
-        batteryTotalKwh = if (wide) 99_999.9 else 1_284.36,
         tripEnergyKwh = if (Optional.ENERGY in present) (if (wide) 999.9 else 2.87) else null,
         tripCostInr = if (Optional.COST in present) (if (wide) 99_999.0 else 23.4) else null,
         batteryMileageKmPerKwh =
@@ -227,7 +226,7 @@ object MgFixtures {
     internal val driving = LiveState(
         hasFix = true, speedMps = 24.6f, distanceM = 18_432.0,
         elapsedS = 1_484, maxSpeedMps = 31.9f, movingS = 1_219, tripId = 1,
-        telematicsConnected = true, odoKm = ODO_KM, batteryTotalKwh = 1_284.36
+        telematicsConnected = true, odoKm = ODO_KM
     )
 
     /**
@@ -238,6 +237,16 @@ object MgFixtures {
      * few drives to quote a range of its own. Each of those renders a different set of the screen's
      * optional readings, and a layout only breaks on the combination nobody thought to look at.
      */
+    /**
+     * A learned speed curve with the shape this car has: town at 13 kWh/100 km, open road at 15
+     * near 80 and 18 near 105. With it on the live state the driving screen draws the range dial.
+     */
+    val SPEED_CURVE: SpeedRange.Curve = SpeedRange.learn(
+        List(40) { SpeedRange.Stretch(28.0, 5.0, 0.65) } +
+            List(40) { SpeedRange.Stretch(80.0, 5.0, 0.75) } +
+            List(40) { SpeedRange.Stretch(105.0, 5.0, 0.90) }
+    )!!
+
     val SCENARIOS: List<Scenario> = listOf(
         Scenario(
             "first poll, nothing known yet",
@@ -247,7 +256,7 @@ object MgFixtures {
         Scenario(
             "driving, no telematics configured",
             status(charge = null),
-            driving.copy(telematicsConnected = null, odoKm = null, batteryTotalKwh = 0.0)
+            driving.copy(telematicsConnected = null, odoKm = null)
         ),
         Scenario(
             "driving, healthy charge, box quotes its own range",
@@ -369,7 +378,7 @@ object MgFixtures {
                 maxSpeedMps = 55f, speedMps = 55f,
                 batterySocPercent = 99.9, batteryRangeKm = 999.0, mgBatteryRangeKm = 1_234.0,
                 batteryRangeAtFullKm = 1_234.0, batteryMileageKmPerKwh = 99.99,
-                batteryTotalKwh = 99_999.9, tripEnergyKwh = 999.9, tripCostInr = 99_999.0,
+                tripEnergyKwh = 999.9, tripCostInr = 99_999.0,
                 elevGainM = 9_999.0, elevLossM = 9_999.0, odoKm = 999_999.0,
                 odoDriftKm = 123.4, speedLimitKmh = 120
             )

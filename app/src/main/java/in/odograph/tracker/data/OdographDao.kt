@@ -106,6 +106,17 @@ interface OdographDao {
     fun batteryRangeFor(tripId: Long): List<BatteryEntity>
 
     /**
+     * Frames taken on drives since [since] that carry both of the car's counters, drive by drive.
+     * What [in.odograph.tracker.core.SpeedRange] learns the cost of each speed from.
+     */
+    @Query(
+        """SELECT * FROM battery WHERE tripId >= 0 AND t >= :since
+           AND odometerKm IS NOT NULL AND powerUsageSinceLastChargeKwh IS NOT NULL
+           ORDER BY tripId ASC, t ASC"""
+    )
+    fun drivingFrames(since: Long): List<BatteryEntity>
+
+    /**
      * Writes the trip-level charge summary. Each value is only ever replaced with a real reading:
      * COALESCE keeps whatever is stored when the argument is null, so a trip that produced no
      * charge data keeps nulls (meaning "no data"), never a fabricated zero.
@@ -149,7 +160,6 @@ interface OdographDao {
     @Query("DELETE FROM points WHERE id IN (:ids)")
     fun deletePointsByIds(ids: List<Long>)
 
-    /** Every instrumented trip's energy, newest first, for rolling efficiency. */
     /**
      * Recent instrumented drives, newest first, for the rolling efficiency figure.
      *
@@ -163,14 +173,6 @@ interface OdographDao {
            ORDER BY startedAt DESC LIMIT :limit"""
     )
     fun tripEnergies(limit: Int = RECENT_EFFICIENCY_TRIPS): List<TripEnergy>
-
-    /** Every instrumented drive. Only for the analyses that genuinely need the whole history. */
-    @Query("SELECT distanceM, energyKwh FROM trips WHERE endedAt IS NOT NULL AND energyKwh IS NOT NULL ORDER BY startedAt DESC")
-    fun allTripEnergies(): List<TripEnergy>
-
-    /** Sum of the (positive) energy every drive consumed, kW·h — the car's lifetime fuel bill. */
-    @Query("SELECT COALESCE(SUM(CASE WHEN energyKwh > 0 THEN energyKwh ELSE 0 END), 0) FROM trips")
-    fun totalEnergyKwh(): Double
 
     /** Sum of every known drive cost — a trip never billed (unknown rate) contributes nothing. */
     @Query("SELECT COALESCE(SUM(costInr), 0) FROM trips")
@@ -223,6 +225,10 @@ interface OdographDao {
     @Delete
     fun deleteReminder(reminder: PriceReminderEntity)
 
+    /** The session it asked about is gone, so the ask goes with it. */
+    @Query("DELETE FROM price_reminders WHERE eventId = :eventId")
+    fun deleteReminderFor(eventId: Long)
+
     // ---- charge sessions ----
 
     @Insert
@@ -244,6 +250,21 @@ interface OdographDao {
 
     @Query("UPDATE charge_events SET kind = :kind, costInr = :costInr WHERE id = :id")
     fun closeChargeEvent(id: Long, kind: Int, costInr: Double)
+
+    /** Opens a closed session again, for a charge that turned out not to be over. */
+    @Query("UPDATE charge_events SET kind = NULL, costInr = NULL WHERE id = :id")
+    fun reopenChargeEvent(id: Long)
+
+    /** The odometer the car quoted at or before [t], km; null when no frame up to then carried one. */
+    @Query("SELECT odometerKm FROM battery WHERE odometerKm IS NOT NULL AND t <= :t ORDER BY t DESC LIMIT 1")
+    fun carOdoKmAt(t: Long): Double?
+
+    /** The first odometer the car quoted from [from] up to [upTo], km; null when none did. */
+    @Query(
+        """SELECT odometerKm FROM battery WHERE odometerKm IS NOT NULL AND t >= :from AND t <= :upTo
+           ORDER BY t ASC LIMIT 1"""
+    )
+    fun firstCarOdoKmIn(from: Long, upTo: Long): Double?
 
     /**
      * Records what the driver actually paid for a (closed) session — a tariff with GST added on
@@ -333,6 +354,28 @@ interface OdographDao {
         "SELECT * FROM battery WHERE socPercent IS NOT NULL AND t < :before ORDER BY t DESC LIMIT 1"
     )
     fun lastSocBefore(before: Long): BatteryEntity?
+
+    /**
+     * The last charge level read while the car was not charging, before [before].
+     *
+     * Where a fill began, when the box only woke into it: the frames of the fill itself are
+     * charging frames, so they cannot be mistaken for the level the plug went in at.
+     */
+    @Query(
+        """SELECT * FROM battery WHERE socPercent IS NOT NULL AND (charging IS NULL OR charging = 0)
+           AND t < :before ORDER BY t DESC LIMIT 1"""
+    )
+    fun lastRestingSocBefore(before: Long): BatteryEntity?
+
+    /**
+     * Every frame in a window, whatever trip it was filed under, oldest first.
+     *
+     * A charge's frames land under the drive that just arrived until the car has stood long
+     * enough to count as parked, and under no trip after that, so the charge screen finds them by
+     * time. Unindexed on `t` alone; the window is one charge and the table is small.
+     */
+    @Query("SELECT * FROM battery WHERE t >= :from AND t <= :to ORDER BY t")
+    fun batteryBetween(from: Long, to: Long): List<BatteryEntity>
 
     @Query("SELECT * FROM charge_events WHERE id = :id")
     fun chargeEventById(id: Long): ChargeEventEntity?
@@ -450,21 +493,29 @@ interface OdographDao {
     // ---- docs export deltas ----
 
     /**
-     * Closed trips the docs export has not yet uploaded. [beforeMs] is the settle grace: a trip's
-     * energy/cost is finalised by the battery poller a moment after it closes, so exporting
-     * something still settling would freeze an incomplete row on the workbook forever.
+     * Every closed drive that has had time to settle, for the export to compare with what the
+     * sheet was last sent. Read whole on purpose: a correction can reach a drive of any age, and
+     * a few hundred rows a year is nothing to read once a run. [beforeMs] is the settle grace: a
+     * trip's energy and cost are finalised a moment after it closes, and sending it mid-settle
+     * would only mean sending it twice.
      */
-    /**
-     * Paged, because a box that has never backed up owes the sheet its entire history, and every
-     * trip brings its points. Unbounded, the first export built one 69 MB string on a 128 MB heap
-     * and died before it reached the network.
-     */
-    @Query("SELECT * FROM trips WHERE endedAt IS NOT NULL AND endedAt < :beforeMs AND id > :fromId ORDER BY id ASC LIMIT :limit")
-    fun docsNewTrips(fromId: Long, beforeMs: Long, limit: Int = 10): List<TripEntity>
+    @Query("SELECT * FROM trips WHERE endedAt IS NOT NULL AND endedAt < :beforeMs ORDER BY id ASC")
+    fun docsSettledTrips(beforeMs: Long): List<TripEntity>
 
-    /** Charge sessions the docs export has not yet uploaded. Closed means stable. */
-    @Query("SELECT * FROM charge_events WHERE kind IS NOT NULL AND id > :fromId ORDER BY id ASC")
-    fun docsNewCharges(fromId: Long): List<ChargeEventEntity>
+    /** Every closed charge session, for the same comparison. Closed means it has a kind. */
+    @Query("SELECT * FROM charge_events WHERE kind IS NOT NULL ORDER BY id ASC")
+    fun docsClosedCharges(): List<ChargeEventEntity>
+
+    /** What the sheet was last sent for each row of one table. */
+    @Query("SELECT * FROM docs_sent WHERE kind = :kind")
+    fun docsSent(kind: String): List<DocsSentEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun recordDocsSent(rows: List<DocsSentEntity>)
+
+    /** Forgets what the sheet holds, so the next export sends every row again. */
+    @Query("DELETE FROM docs_sent")
+    fun forgetDocsSent()
 
     /**
      * Battery frames the backup has not yet sent, oldest first.
@@ -769,16 +820,20 @@ interface OdographDao {
     fun counterAtOrAfter(atMs: Long): CounterReading?
 
     /**
-     * Finished drives with no measured energy, newest first — the ones worth revisiting.
+     * Finished drives with no measured energy — the ones worth revisiting.
      *
      * A drive is only listed while it has nothing measured. Once a backfill succeeds it writes
      * [TripEntity.energyKwh] and drops out of this list for good, so the sweep does not keep
      * reworking the same drives every time the box wakes up.
+     *
+     * Drives with no estimate either come first, then newest first. An estimated drive stays on
+     * this list, so ordering by date alone handed every sweep the same newest fifty and the older
+     * drives behind them never got a figure of any kind.
      */
     @Query(
         """SELECT * FROM trips
            WHERE endedAt IS NOT NULL AND energyKwh IS NULL AND distanceM > 0
-           ORDER BY startedAt DESC LIMIT :limit"""
+           ORDER BY (estimatedEnergyKwh IS NOT NULL), startedAt DESC LIMIT :limit"""
     )
     fun tripsMissingEnergy(limit: Int = 50): List<TripEntity>
 

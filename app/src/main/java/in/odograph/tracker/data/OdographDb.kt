@@ -9,8 +9,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import java.io.File
 
 @Database(
-    entities = [TripEntity::class, PointEntity::class, PlaceEntity::class, BatteryEntity::class, ChargeEventEntity::class, DailyTelemetryEntity::class, PriceReminderEntity::class],
-    version = 16,
+    entities = [TripEntity::class, PointEntity::class, PlaceEntity::class, BatteryEntity::class, ChargeEventEntity::class, DailyTelemetryEntity::class, PriceReminderEntity::class, DocsSentEntity::class],
+    version = 17,
     exportSchema = true
 )
 abstract class OdographDb : RoomDatabase() {
@@ -168,6 +168,17 @@ abstract class OdographDb : RoomDatabase() {
          * `energyKwh` is what the efficiency model learns from and a model fed its own output
          * cannot tell that it has stopped learning anything.
          */
+        /** What the sheet holds of each drive and charge. Starts empty: nothing is vouched for yet. */
+        val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `docs_sent` (`kind` TEXT NOT NULL, " +
+                        "`rowId` INTEGER NOT NULL, `fingerprint` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`kind`, `rowId`))"
+                )
+            }
+        }
+
         /** The coolest and warmest the outside got during each drive. Nullable, backfilled by nothing. */
         val MIGRATION_15_16 = object : Migration(15, 16) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -296,7 +307,7 @@ abstract class OdographDb : RoomDatabase() {
             }
         }
 
-        private const val NAME = "odograph.db"
+        const val NAME = "odograph.db"
 
         @Volatile
         private var instance: OdographDb? = null
@@ -319,7 +330,7 @@ abstract class OdographDb : RoomDatabase() {
                 // The car cuts power without warning. Write-ahead logging means a torn write
                 // costs one in-flight row, never the database.
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17)
                 .build()
                 .also { instance = it }
         }
@@ -329,10 +340,32 @@ abstract class OdographDb : RoomDatabase() {
          * writes. TRUNCATE folds the WAL into the main file so the copy is a single .db.
          */
         fun snapshotTo(ctx: Context, target: File) {
+            // VACUUM INTO writes the whole database, write-ahead log included, from one read
+            // transaction, so the copy is complete and cannot be torn by a write landing halfway
+            // through. Copying the file instead left behind every row SQLite had not yet moved out
+            // of its log: the backup of 18 Oct 2026 stopped at 10:28 while the box held drives
+            // and a whole charge after it. SQLite before 3.27 has no VACUUM INTO, and falls back.
+            target.delete()
+            val vacuumed = runCatching {
+                get(ctx).openHelper.writableDatabase.execSQL("VACUUM INTO ?", arrayOf(target.absolutePath))
+            }.isSuccess
+            if (!vacuumed) checkpointAndCopy(ctx, target)
+        }
+
+        /**
+         * Moves the log into the main file, then copies the file.
+         *
+         * A PRAGMA sent through query() runs only when its cursor is read. This was closed unread,
+         * so the checkpoint never ran at all. A checkpoint that reports itself busy has left rows
+         * behind, and is refused rather than turned into a backup that silently lacks them.
+         */
+        fun checkpointAndCopy(ctx: Context, target: File) {
             val db = get(ctx).openHelper.writableDatabase
-            db.query("PRAGMA wal_checkpoint(TRUNCATE)").close()
-            val src = ctx.getDatabasePath(NAME)
-            src.copyTo(target, overwrite = true)
+            val busy = db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { c ->
+                c.moveToFirst() && c.getInt(0) != 0
+            }
+            check(!busy) { "the database was busy mid-backup; try again" }
+            ctx.getDatabasePath(NAME).copyTo(target, overwrite = true)
         }
 
         /**

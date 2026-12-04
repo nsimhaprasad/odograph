@@ -8,7 +8,7 @@ class OutboundTest {
     @Test
     fun spreadsheetLinkIsNeverMistakenForScriptEndpoint() {
         assertThat(Outbound.isSpreadsheetLink(
-            "https://docs.google.com/spreadsheets/d/1N-R5vy5lMhHZ3kyAPJMt3OwbFAj010IYc1vLOJ6YhxE/edit?usp=sharing"
+            "https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_EXAMPLE/edit?usp=sharing"
         )).isTrue()
         assertThat(Outbound.isSpreadsheetLink("https://docs.google.com/spreadsheets/d/abc/edit")).isTrue()
         assertThat(Outbound.isSpreadsheetLink("https://script.google.com/macros/s/AKfyc/exec")).isFalse()
@@ -19,8 +19,8 @@ class OutboundTest {
     @Test
     fun docsSheetIdExtractsIdFromShareableLink() {
         assertThat(Outbound.docsSheetId(
-            "https://docs.google.com/spreadsheets/d/1N-R5vy5lMhHZ3kyAPJMt3OwbFAj010IYc1vLOJ6YhxE/edit?usp=sharing"
-        )).isEqualTo("1N-R5vy5lMhHZ3kyAPJMt3OwbFAj010IYc1vLOJ6YhxE")
+            "https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_EXAMPLE/edit?usp=sharing"
+        )).isEqualTo("1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_EXAMPLE")
         assertThat(Outbound.docsSheetId("https://script.google.com/macros/s/xyz/exec")).isNull()
         assertThat(Outbound.docsSheetId("")).isNull()
     }

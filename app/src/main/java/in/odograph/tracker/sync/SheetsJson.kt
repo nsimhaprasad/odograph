@@ -7,6 +7,8 @@ import `in`.odograph.tracker.data.DailyTelemetryEntity
 import `in`.odograph.tracker.data.PointEntity
 import `in`.odograph.tracker.data.TripEntity
 import `in`.odograph.tracker.core.BatteryMath
+import java.nio.ByteBuffer
+import java.security.MessageDigest
 
 /**
  * The whole-dataset snapshot the box posts to the Google Docs link, once or twice a day.
@@ -63,7 +65,20 @@ object SheetsJson {
     }
 
     /** The database shape this export was produced from. Bumped with every Room migration. */
-    const val SCHEMA_VERSION = 16
+    const val SCHEMA_VERSION = 17
+
+    /**
+     * A digest of a drive's row exactly as the sheet receives it. It changes when, and only when,
+     * what the sheet would hold for that drive changes — which is the export's test for whether
+     * the sheet's copy is still the truth.
+     */
+    fun fingerprint(t: TripEntity): Long = digest(trip(t))
+
+    /** The same for a charge session. */
+    fun fingerprint(c: ChargeEventEntity): Long = digest(charge(c))
+
+    private fun digest(row: String): Long =
+        ByteBuffer.wrap(MessageDigest.getInstance("SHA-256").digest(row.toByteArray())).long
 
     private fun place(p: PlaceEntity): String = "{" +
         "\"id\":${p.id}," +

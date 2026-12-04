@@ -1,5 +1,6 @@
 package `in`.odograph.tracker.ui
 
+import `in`.odograph.tracker.core.SpeedRange
 import `in`.odograph.tracker.record.TripRecorderService.LiveState
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.Test
@@ -136,7 +137,23 @@ class DriverStatsTest {
     @Test
     fun `a bare trip still reports the readings that always exist`() {
         val labels = secondaryStats(live).map { it.label }
-        assertThat(labels).containsExactly("KM/H MAX", "MOVING", "KWH LIFETIME")
+        assertThat(labels).containsExactly("KM/H MAX", "MOVING")
+    }
+
+    /**
+     * Both "lifetime" figures were retired. The app only sees the drives it has recorded, with a
+     * measured energy, since tracking began, so "486 KWH LIFETIME" on a car with 23,000 km on it
+     * read as an error. The remaining-range-at-the-lifetime-rate figure had the same blind spot.
+     */
+    @Test
+    fun `no lifetime figure is shown`() {
+        val labels = secondaryStats(
+            live.copy(
+                tripEnergyKwh = 31.7, batteryMileageKmPerKwh = 5.8, batteryRangeAtFullKm = 322.0,
+                liveRangeKm = 60.0, batterySocPercent = 20.0
+            )
+        ).map { it.label }
+        assertThat(labels.filter { "LIFETIME" in it }).isEmpty()
     }
 
     @Test
@@ -161,6 +178,77 @@ class DriverStatsTest {
             .contains("KWH USED", "RIDE COST", "KM/KWH", "KM AT FULL", "CLIMB M")
         assertThat(secondaryStats(live).map { it.label })
             .doesNotContain("KWH USED", "RIDE COST", "KM/KWH", "KM AT FULL", "CLIMB M")
+    }
+
+    /** Town at 13 kWh/100 km, open road at 15 and 18: enough history for the dial to show. */
+    private val curve = SpeedRange.learn(
+        List(40) { SpeedRange.Stretch(28.0, 5.0, 0.65) } +
+            List(40) { SpeedRange.Stretch(80.0, 5.0, 0.75) } +
+            List(40) { SpeedRange.Stretch(105.0, 5.0, 0.90) }
+    )!!
+
+    /** The dial is the one range number now; a second one at this drive's rate only competed with it. */
+    @Test
+    fun `the range at this drive's own rate is not shown`() {
+        val labels = secondaryStats(live.copy(liveRangeKm = 250.0)).map { it.label }
+
+        assertThat(labels).doesNotContain("KM THIS DRIVE")
+    }
+
+    /** The car's own estimate left the dial's caption, and rides with the reference figures instead. */
+    @Test
+    fun `with the dial showing, the car's own range is a reference figure`() {
+        val stats = secondaryStats(live.copy(speedCurve = curve, batterySocPercent = 60.0, mgBatteryRangeKm = 214.4))
+
+        assertThat(stats).contains(DriverStat("214", "CAR RANGE"))
+    }
+
+    /** A strip that can carry only so many keeps the figures to plan on over the car's cross-check. */
+    @Test
+    fun `the car's range comes after the town and highway figures`() {
+        val labels = secondaryStats(
+            live.copy(
+                speedCurve = curve, batterySocPercent = 60.0, mgBatteryRangeKm = 214.0,
+                townRangeAtFullKm = 367.0, highwayRangeAtFullKm = 338.0
+            )
+        ).map { it.label }
+
+        assertThat(labels.indexOf("CAR RANGE")).isGreaterThan(labels.indexOf("HWY AT FULL"))
+    }
+
+    @Test
+    fun `without the dial the car's range stays in the range caption, not the strip`() {
+        val labels = secondaryStats(live.copy(batterySocPercent = 60.0, mgBatteryRangeKm = 214.0)).map { it.label }
+
+        assertThat(labels).doesNotContain("CAR RANGE")
+    }
+
+    /**
+     * One full-pack figure answered for whatever the last ten drives were, and the week's
+     * commuting oversold the weekend's highway. Both are given instead, each from its own driving.
+     */
+    @Test
+    fun `with a speed curve the town and highway figures replace the single full-pack figure`() {
+        val stats = secondaryStats(
+            live.copy(batteryRangeAtFullKm = 369.0, townRangeAtFullKm = 369.4, highwayRangeAtFullKm = 335.8)
+        )
+
+        assertThat(stats).contains(DriverStat("369", "TOWN AT FULL"), DriverStat("336", "HWY AT FULL"))
+        assertThat(stats.map { it.label }).doesNotContain("KM AT FULL")
+    }
+
+    @Test
+    fun `with no highway history only the town figure is given`() {
+        val labels = secondaryStats(live.copy(batteryRangeAtFullKm = 369.0, townRangeAtFullKm = 369.0)).map { it.label }
+
+        assertThat(labels).contains("TOWN AT FULL").doesNotContain("HWY AT FULL", "KM AT FULL")
+    }
+
+    @Test
+    fun `the range caption says which speed the range is quoted at`() {
+        assertThat(rangeCaption(rangeReadout(290.0, 214.0, atSpeedKmh = 104.0)!!))
+            .isEqualTo("KM AT 100 KM/H  ·  CAR 214")
+        assertThat(rangeCaption(rangeReadout(290.0, null, atSpeedKmh = 116.0)!!)).isEqualTo("KM AT 120 KM/H")
     }
 
     /**
@@ -216,10 +304,13 @@ class DriverStatsTest {
 
     @Test
     fun `no viewport is asked to carry more stats than exist`() {
+        // Every optional reading at once, so this counts every stat that can appear.
         val most = secondaryStats(
             live.copy(
                 speedLimitKmh = 80, tripEnergyKwh = 2.87, tripCostInr = 23.4,
-                batteryMileageKmPerKwh = 6.42, batteryRangeAtFullKm = 331.0,
+                batteryMileageKmPerKwh = 6.42, batterySohPercent = 97.5, liveRangeKm = 208.0,
+                batteryRangeAtFullKm = 331.0, townRangeAtFullKm = 367.0, highwayRangeAtFullKm = 338.0,
+                speedCurve = curve, batterySocPercent = 60.0, mgBatteryRangeKm = 214.0,
                 elevGainM = 184.0, elevLossM = 142.0
             )
         ).size
@@ -306,5 +397,119 @@ class DriverStatsTest {
     @Test
     fun `with neither measured nor reckoned, the row is simply absent`() {
         assertThat(labels(live)).doesNotContain("KWH USED", "KWH EST", "RIDE COST", "COST EST")
+    }
+
+    // ------------------------------------------------- the grid on the dial faces (1 Nov 2026)
+
+    private val driven = live.copy(
+        speedLimitKmh = 80, tripEnergyKwh = 2.87, tripCostInr = 23.4, batteryMileageKmPerKwh = 6.42,
+        odoKm = 21_212.0, exteriorTempC = 28, mgBatteryRangeKm = 301.0, batterySohPercent = 98.3,
+        speedCurve = curve, batterySocPercent = 94.0
+    )
+
+    @Test
+    fun `this drive leads with distance, time, energy and cost`() {
+        assertThat(driveGrid(driven).take(4)).containsExactly(
+            DriverStat("18.4", "DISTANCE", "km"),
+            DriverStat("00:24", "TIME"),
+            DriverStat("2.9", "USED", "kWh"),
+            DriverStat("₹23", "COST")
+        )
+    }
+
+    @Test
+    fun `then how the drive is going`() {
+        assertThat(driveGrid(driven).drop(4).map { it.label })
+            .containsExactly("EFFICIENCY", "MOVING", "TOP SPEED", "LIMIT")
+        assertThat(driveGrid(driven)).contains(DriverStat("6.4", "EFFICIENCY", "km/kWh"), DriverStat("80", "LIMIT", "km/h"))
+    }
+
+    @Test
+    fun `a reckoned energy and cost say they are estimates`() {
+        val unlinked = live.copy(estimatedTripEnergyKwh = 3.2, estimatedTripCostInr = 26.0)
+
+        assertThat(driveGrid(unlinked)).contains(
+            DriverStat("~3.2", "USED (EST)", "kWh"), DriverStat("~₹26", "COST (EST)")
+        )
+    }
+
+    @Test
+    fun `the car's section carries the odometer, its own range, the outside and the battery's health`() {
+        assertThat(carGrid(driven)).containsExactly(
+            DriverStat("21,212", "ODOMETER", "km"),
+            DriverStat("301", "CAR SAYS", "km"),
+            DriverStat("28°", "OUTSIDE"),
+            DriverStat("98.3", "BATTERY HEALTH", "%")
+        )
+    }
+
+    @Test
+    fun `an odometer drifting from the car says so, and past the flag is marked`() {
+        assertThat(carGrid(driven.copy(odoDriftKm = 1.8)).first().label).isEqualTo("ODOMETER  ·  +1.8")
+        assertThat(carGrid(driven.copy(odoDriftKm = 1.8)).first().warn).isFalse()
+        assertThat(carGrid(driven.copy(odoDriftKm = 40.0)).first().warn).isTrue()
+    }
+
+    /** The town and highway figures moved beside the battery, on this charge rather than a full one. */
+    @Test
+    fun `with a speed curve no figure at full is in the grid`() {
+        val labels = (driveGrid(driven) + carGrid(driven.copy(batteryRangeAtFullKm = 360.0))).map { it.label }
+
+        assertThat(labels).doesNotContain("AT FULL")
+    }
+
+    @Test
+    fun `without a speed curve the range at full is kept with the car`() {
+        val stats = carGrid(driven.copy(speedCurve = null, batteryRangeAtFullKm = 331.0))
+
+        assertThat(stats).contains(DriverStat("331", "AT FULL", "km"))
+    }
+
+    @Test
+    fun `the box window carries two rows of the drive and one of the car, in four columns`() {
+        val spec = metricsFor(1291f, 726f)
+        val columns = gridColumns(spec, 1291f * 0.53f, spec.statSp)
+        val sections = gridSections(driven, spec, columns)
+
+        assertThat(columns).isEqualTo(4)
+        assertThat(sections.map { it.title }).containsExactly("THIS DRIVE", "THE CAR")
+        assertThat(sections[0].stats).hasSize(8)
+        assertThat(sections[1].stats).hasSize(4)
+    }
+
+    @Test
+    fun `the smallest window keeps one row of the drive and leaves the car out`() {
+        val spec = metricsFor(427f, 240f)
+        val columns = gridColumns(spec, 427f * 0.53f, spec.readSp)
+        val sections = gridSections(driven, spec, columns)
+
+        assertThat(sections.map { it.title }).containsExactly("THIS DRIVE")
+        assertThat(sections.single().stats).hasSize(columns)
+    }
+
+    /** At 360 high or a split column, the car's row would be squeezed to nothing; it is left off. */
+    @Test
+    fun `a smaller window keeps both rows of the drive and leaves the car out`() {
+        val spec = metricsFor(640f, 360f)
+        val sections = gridSections(driven, spec, 4)
+
+        assertThat(sections.map { it.title }).containsExactly("THIS DRIVE")
+        assertThat(sections.single().stats).hasSize(8)
+    }
+
+    @Test
+    fun `a narrow column takes fewer columns, never fewer than two`() {
+        val spec = metricsFor(640f, 360f)
+
+        assertThat(gridColumns(spec, 640f, spec.readSp)).isGreaterThan(gridColumns(spec, 200f, spec.readSp))
+        assertThat(gridColumns(spec, 1f, spec.readSp)).isEqualTo(2)
+        assertThat(gridColumns(spec, 5_000f, spec.readSp)).isEqualTo(4)
+    }
+
+    @Test
+    fun `a section with nothing in it is left out`() {
+        val bare = LiveState(hasFix = true, tripId = 1)
+
+        assertThat(gridSections(bare, metricsFor(1291f, 726f), 4).map { it.title }).doesNotContain("THE CAR")
     }
 }

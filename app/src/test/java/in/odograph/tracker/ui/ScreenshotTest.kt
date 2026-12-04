@@ -11,6 +11,9 @@ import android.graphics.Canvas
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.onNodeWithTag
+import `in`.odograph.tracker.core.LiveCharge
 import `in`.odograph.tracker.record.TripRecorderService
 import `in`.odograph.tracker.ui.theme.Direction
 import `in`.odograph.tracker.ui.theme.ThemeMode
@@ -23,6 +26,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import java.util.TimeZone
 
 /**
  * Renders the real composables to PNGs so the UI can be reviewed without a device.
@@ -47,7 +51,7 @@ class ScreenshotTest {
 
     /**
      * Everything the drive screen can show, all at once: SOC, both range estimates, the odometer
-     * with drift, this ride's energy and cost, lifetime energy and a climb. The sparse fixture
+     * with drift, this ride's energy and cost, and a climb. The sparse fixture
      * above leaves all of these null, so it renders perhaps a third of the shipping screen —
      * a screenshot of it cannot show a crowding or overflow problem in the stat rows.
      */
@@ -59,14 +63,16 @@ class ScreenshotTest {
         batteryRangeAtFullKm = 331.0,
         batteryRangeKm = 208.0,
         mgBatteryRangeKm = 214.0,
-        batteryTotalKwh = 1_284.36,
         tripEnergyKwh = 2.87,
         tripCostInr = 23.40,
         elevGainM = 184.0,
         elevLossM = 142.0,
         odoKm = 20_431.0,
         odoDriftKm = 1.8,
-        speedLimitKmh = 80
+        speedLimitKmh = 80,
+        townRangeAtFullKm = 367.0,
+        highwayRangeAtFullKm = 338.0,
+        speedCurve = `in`.odograph.tracker.core.MgFixtures.SPEED_CURVE
     )
 
     private val route = List(140) { i ->
@@ -126,6 +132,32 @@ class ScreenshotTest {
         f.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         assertThat(f.length()).`as`("$name.png should not be empty").isGreaterThan(1_000L)
         println("SHOT ${f.absolutePath} ${w}x$h ${f.length()}b")
+    }
+
+    /** The range dial on the box's own window: 60% charge, as the driver saw it mocked up. */
+    private val dialDrive = liveFull.copy(batterySocPercent = 60.0, speedMps = 28.9f, mgBatteryRangeKm = 214.0)
+
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `range dial at 104 km per hour`() {
+        compose.setContent { DriverScreen(dialDrive, 104f, Direction.ION, paletteFor(Direction.ION, night = true)) }
+        shoot("20-range-dial-104kmh")
+    }
+
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `range dial at 120 km per hour`() {
+        compose.setContent { DriverScreen(dialDrive, 120f, Direction.ION, paletteFor(Direction.ION, night = true)) }
+        shoot("21-range-dial-120kmh")
+    }
+
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `range dial parked`() {
+        compose.setContent {
+            DriverScreen(dialDrive.copy(tripId = -1, speedMps = 0f), 0f, Direction.ION, paletteFor(Direction.ION, night = true))
+        }
+        shoot("22-range-dial-parked")
     }
 
     @Test
@@ -404,6 +436,83 @@ class ScreenshotTest {
         shoot("12-routes")
     }
 
+    /** Layout A on the face the driver uses, as approved on 1 Nov 2026: in town at 94%. */
+    private val audiTown = liveFull.copy(
+        batterySocPercent = 94.0, speedMps = 9.7f, distanceM = 6_400.0, elapsedS = 1_100, movingS = 900,
+        maxSpeedMps = 16.1f, speedLimitKmh = 50, tripEnergyKwh = 0.93, tripCostInr = 7.4,
+        batteryMileageKmPerKwh = 6.9, odoKm = 21_212.0, odoDriftKm = 0.3, mgBatteryRangeKm = 301.0,
+        exteriorTempC = 28, batterySohPercent = 98.3
+    )
+
+    private fun audi(live: TripRecorderService.LiveState, kmh: Float, name: String, night: Boolean = true) {
+        compose.setContent { DriverScreen(live, kmh, Direction.AUDI, paletteFor(Direction.AUDI, night)) }
+        shoot(name)
+    }
+
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `audi grid in town`() = audi(audiTown, 35f, "60-audi-grid-town")
+
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `audi grid at 101`() = audi(audiTown.copy(speedMps = 28f, maxSpeedMps = 29f, speedLimitKmh = 100), 101f, "61-audi-grid-101")
+
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `audi grid charging`() =
+        audi(audiTown.copy(tripId = -1, speedMps = 0f, batterySocPercent = 62.0, batteryCharging = true), 0f, "62-audi-grid-charging")
+
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `audi grid on a heavy day`() = audi(audiTown.copy(todayRangeFactor = 0.9), 35f, "63-audi-grid-heavy-day")
+
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `audi grid by day`() = audi(audiTown, 35f, "64-audi-grid-day", night = false)
+
+    @Test
+    @Config(qualifiers = "w640dp-h360dp-land")
+    fun `audi grid on a 1280x720 head unit`() = audi(audiTown, 35f, "65-audi-grid-640x360")
+
+    @Test
+    @Config(qualifiers = "w645dp-h726dp")
+    fun `audi grid in the vertical split`() = audi(audiTown, 35f, "66-audi-grid-vertical")
+
+    /** 62 km into a highway drive, for the views that turn in the dial's place. */
+    private val audiHighway = audiTown.copy(
+        speedMps = 28.9f, batterySocPercent = 73.0, distanceM = 62_000.0, maxSpeedMps = 30f, speedLimitKmh = 100,
+        driveStretches = listOf(13.5, 14.6, 15.2, 17.8, 18.6, 16.4, 19.9, 18.9, 17.2, 18.3, 19.1, 17.5)
+            .map { `in`.odograph.tracker.core.SpeedRange.Stretch(100.0, 5.0, 5.0 * it / 100.0) },
+        driveTrace = listOf(94.0, 92.0, 90.0, 88.0, 85.0, 83.0, 80.0, 78.0, 75.0, 73.0).mapIndexed { i, soc ->
+            `in`.odograph.tracker.core.DriveTrace.Point(i * 62.0 / 9, soc)
+        }
+    )
+
+    private fun audiView(taps: Int, name: String) {
+        compose.setContent { DriverScreen(audiHighway, 104f, Direction.AUDI, paletteFor(Direction.AUDI, true)) }
+        repeat(taps) {
+            compose.onNodeWithTag(DRIVE_VIEWS_TAG).performClick()
+            compose.waitForIdle()
+        }
+        shoot(name)
+    }
+
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `audi view one, the dial with its dots`() = audiView(0, "68-audi-view-dial")
+
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `audi view two, the usage`() = audiView(1, "69-audi-view-usage")
+
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `audi view three, the charge`() = audiView(2, "70-audi-view-charge")
+
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `audi grid low charge`() = audi(audiTown.copy(batterySocPercent = 18.0), 35f, "67-audi-grid-low")
+
     // The box is 1920x1080 at 238 dpi, so its full window is 1291 x 726 dp and its split-screen
     // divider can put Odograph in anything down to a quarter of that height.
     @Test
@@ -632,5 +741,34 @@ class ScreenshotTest {
             DriverScreen(liveFull.copy(batterySohPercent = 98.3, exteriorTempC = 28), 88.6f, Direction.HORIZON, paletteFor(Direction.HORIZON, night = true))
         }
         shootStill("45-horizon-band")
+    }
+
+    /** The 18 Oct 2026 fast charge at 10:44, after a stretch the box was off for, on the box's own screen. */
+    @Test
+    @Config(qualifiers = "w1291dp-h726dp-land")
+    fun `live charge panel on the box`() {
+        val plugIn = 1_792_299_375_000L
+        val asOf = 1_792_300_449_000L
+        val v = LiveCharge.View(
+            sessionId = 22, startedAt = plugIn, startSoc = 21.0, soc = 46.0, asOf = asOf, stale = false,
+            powerKw = 52.9, voltage = 335.0, current = 157.9, peakKw = 53.4, averageKw = 44.3,
+            fast = true, addedKwh = 13.23, endsAt = asOf + 52 * 60_000L, endFromCar = true, minutesLeft = 52,
+            ratePerKwhInr = 25.0, rateEntered = false, costSoFarInr = 330.6, costAtFullInr = 1044.8,
+            carRangeKm = 196.0, rangeKmPerHour = 338.6,
+            points = listOf(
+                LiveCharge.Point(plugIn + 126_000L, 21.0, 52.9),
+                LiveCharge.Point(plugIn + 758_000L, 38.0, 52.6),
+                LiveCharge.Point(asOf, 46.0, 52.9)
+            ),
+            gaps = listOf(LiveCharge.Gap(plugIn + 126_000L, plugIn + 758_000L))
+        )
+        val palette = paletteFor(Direction.ION, night = true)
+        compose.setContent {
+            BoxWithConstraints(Modifier.fillMaxSize().background(palette.ground)) {
+                val m = rememberMetrics(maxWidth, maxHeight)
+                LiveChargePanel(v, TimeZone.getTimeZone("Asia/Kolkata"), palette, m, onPrice = {}, onHistory = {})
+            }
+        }
+        shoot("50-live-charge")
     }
 }

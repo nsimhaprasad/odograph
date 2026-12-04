@@ -47,7 +47,9 @@ itself — all without a sim, a cloud, or an account. Cookies: none. Data lives 
 - **Ktor (CIO)** embedded server and **NSD/Bonjour** — the dashboard shows up as `Odograph` in
   Safari without hunting for an IP.
 - **osmdroid** renders routes as vectors; every map is clipped and staged the same way for testing.
-- **windsor-telematics** (sibling repo, compose-included as `../windsor-telematics`) is the
+- **[windsor-telematics](https://github.com/nsimhaprasad/windsor-telematics)** (sibling repo,
+  compose-included as `../windsor-telematics`; its protocol layer is a Kotlin port of John
+  Lazarus's MIT-licensed [mg-ismart-india-client](https://github.com/john-lazarus/mg-ismart-india-client)) is the
   reverse-engineered MG iSMART TAP client that speaks the car's binary protocol and decodes each
   frame byte-for-byte against golden captures from a real vehicle.
 - **Robolectric** unit tests that run the actual Compose, Room, and network code on a JVM — no

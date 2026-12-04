@@ -30,7 +30,7 @@ class SheetsSyncPagingTest {
     @Before
     fun setUp() {
         OdographDb.resetForTests(ctx)
-        Settings(ctx).apply { lastDocsTripId = 0; lastDocsBatteryId = 0; lastDocsChargeId = 0; lastDocsDay = 0 }
+        Settings(ctx).apply { lastDocsBatteryId = 0; lastDocsDay = 0 }
     }
 
     @After
@@ -93,12 +93,12 @@ class SheetsSyncPagingTest {
     }
 
     /**
-     * The watermark moves only when a page lands. A refused page leaves everything where it was,
-     * so the next run sends the same delta again — and the receiving script upserts by key, so a
-     * page that landed but was not acknowledged is harmless to repeat.
+     * A drive counts as sent only when its page lands. A refused page leaves everything owed, so
+     * the next run sends the same rows again — and the receiving script upserts by key, so a page
+     * that landed but was not acknowledged is harmless to repeat.
      */
     @Test
-    fun `a refused page stops the run and leaves the watermark where it was`() {
+    fun `a refused page stops the run and leaves every drive owed`() {
         history(n = 15)
         val net = Capture(status = 500)
 
@@ -106,8 +106,11 @@ class SheetsSyncPagingTest {
 
         assertThat(r.error).contains("HTTP 500")
         assertThat(net.pages).`as`("it stopped at the first refusal").hasSize(1)
-        assertThat(Settings(ctx).lastDocsTripId).isZero()
         assertThat(r.delivered).isZero()
+
+        val again = Capture()
+        onIo { SheetsSync.exportDocs(ctx, url, "box", again.post) }
+        assertThat(again.pages.sumOf { tripsIn(it) }).isEqualTo(15)
     }
 
     @Test
@@ -118,7 +121,6 @@ class SheetsSyncPagingTest {
         // First page lands, second is refused.
         val post: (String, String) -> Int = { u, b -> calls++; if (calls == 2) 503 else flaky.post(u, b) }
         onIo { SheetsSync.exportDocs(ctx, url, "box", post) }
-        assertThat(Settings(ctx).lastDocsTripId).`as`("ten drives acknowledged").isEqualTo(10)
 
         val net = Capture()
         val r = onIo { SheetsSync.exportDocs(ctx, url, "box", net.post) }

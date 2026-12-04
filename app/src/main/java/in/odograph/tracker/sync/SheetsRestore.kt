@@ -32,7 +32,7 @@ object SheetsRestore {
      * and guessing is how a restore puts the wrong values in the right names. A sheet from a newer
      * build is refused for the same reason from the other direction.
      */
-    val SUPPORTED_SCHEMAS = setOf(8, 9, 13, 14, 15, 16)
+    val SUPPORTED_SCHEMAS = setOf(8, 9, 13, 14, 15, 16, 17)
 
     data class Snapshot(
         val schema: Int?,

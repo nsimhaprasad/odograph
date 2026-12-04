@@ -27,7 +27,7 @@ import org.robolectric.annotation.Config
  *
  * What it does NOT establish is that text fits horizontally. This class runs in Robolectric's
  * default graphics mode, where font metrics are stubbed and every glyph measures about one pixel:
- * "KWH LIFETIME" comes back 13px wide, so a row of stats that would visibly run off a real screen
+ * "KM THIS DRIVE" comes back 13px wide, so a row of stats that would visibly run off a real screen
  * measures a tenth of its true width here and passes. Vertical starvation is still caught, because
  * a line box comes from the specified sp rather than from glyph metrics — which is how the
  * original clipped stat row showed up, as text rendered at zero height.
@@ -63,14 +63,16 @@ class LayoutFitTest {
         batteryRangeAtFullKm = 331.0,
         batteryRangeKm = 208.0,
         mgBatteryRangeKm = 214.0,
-        batteryTotalKwh = 1_284.36,
         tripEnergyKwh = 2.87,
         tripCostInr = 23.40,
         elevGainM = 184.0,
         elevLossM = 142.0,
         odoKm = 20_431.0,
         odoDriftKm = 1.8,
-        speedLimitKmh = 80
+        speedLimitKmh = 80,
+        townRangeAtFullKm = 367.0,
+        highwayRangeAtFullKm = 338.0,
+        speedCurve = `in`.odograph.tracker.core.MgFixtures.SPEED_CURVE
     )
 
     private val route = List(60) { i ->

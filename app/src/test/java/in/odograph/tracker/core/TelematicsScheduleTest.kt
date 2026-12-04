@@ -14,19 +14,23 @@ class TelematicsScheduleTest {
 
     private val heartbeat = 5 * 60_000L
     private val floor = 30_000L
+    private val driving = 2 * 60_000L
 
     private fun attempt(
         sinceCall: Long? = null,
         sinceAttempt: Long? = null,
         visible: Boolean = false,
-        refresh: Boolean = false
+        refresh: Boolean = false,
+        backoff: Long = 0L
     ) = TelematicsSchedule.shouldAttempt(
         sinceLastCallMs = sinceCall,
         sinceLastAttemptMs = sinceAttempt,
         screenVisible = visible,
         refreshRequested = refresh,
         heartbeatMs = heartbeat,
-        minIntervalMs = floor
+        minIntervalMs = floor,
+        visibleIntervalMs = driving,
+        backoffMs = backoff
     )
 
     /**
@@ -70,11 +74,61 @@ class TelematicsScheduleTest {
         assertThat(attempt(sinceCall = 5_000L, sinceAttempt = 5_000L, visible = true)).isFalse()
     }
 
+    /**
+     * The driving screen is on for the whole drive, so polling it at the 30 s floor was about
+     * 700 requests an hour, most returning the same whole-percent charge level. It has its own,
+     * slower cadence now; the floor is only for a driver's tap.
+     */
     @Test
-    fun `an open MG screen polls at the floor, not faster`() {
-        assertThat(attempt(sinceCall = floor - 1, sinceAttempt = floor - 1, visible = true))
+    fun `an open driving screen polls on its own cadence, not at the floor`() {
+        assertThat(attempt(sinceCall = floor, sinceAttempt = floor, visible = true)).isFalse()
+        assertThat(attempt(sinceCall = driving - 1, sinceAttempt = driving - 1, visible = true))
             .isFalse()
-        assertThat(attempt(sinceCall = floor, sinceAttempt = floor, visible = true)).isTrue()
+        assertThat(attempt(sinceCall = driving, sinceAttempt = driving, visible = true)).isTrue()
+    }
+
+    // ------------------------------------------------------- backing off after failures
+
+    /**
+     * A box that keeps failing — a dead token, a refused password, a server having a bad day —
+     * must ask less often, not keep asking every 30 s. The backoff outranks even a tap.
+     */
+    @Test
+    fun `after failures it waits out the backoff, even for a tap`() {
+        val backoff = 4 * 60_000L
+        assertThat(attempt(sinceCall = 2 * 60_000L, sinceAttempt = 2 * 60_000L, refresh = true, backoff = backoff))
+            .isFalse()
+        assertThat(attempt(sinceCall = backoff, sinceAttempt = backoff, refresh = true, backoff = backoff))
+            .isTrue()
+    }
+
+    @Test
+    fun `the backoff starts at the floor and doubles`() {
+        assertThat(TelematicsSchedule.backoffMs(0, floor, capMs = 15 * 60_000L)).isEqualTo(0L)
+        assertThat(TelematicsSchedule.backoffMs(1, floor, capMs = 15 * 60_000L)).isEqualTo(floor)
+        assertThat(TelematicsSchedule.backoffMs(2, floor, capMs = 15 * 60_000L)).isEqualTo(2 * floor)
+        assertThat(TelematicsSchedule.backoffMs(3, floor, capMs = 15 * 60_000L)).isEqualTo(4 * floor)
+    }
+
+    /** A box failing all day settles at the cap; the doubling must not overflow into "no wait". */
+    @Test
+    fun `the backoff stops growing at the cap`() {
+        listOf(6, 10, 64, 1_000, Int.MAX_VALUE).forEach { failures ->
+            assertThat(TelematicsSchedule.backoffMs(failures, floor, capMs = 15 * 60_000L))
+                .`as`("after %d failures", failures)
+                .isEqualTo(15 * 60_000L)
+        }
+    }
+
+    // ------------------------------------------------------- not a metronome
+
+    @Test
+    fun `a jittered interval stays inside its spread and does vary`() {
+        val random = kotlin.random.Random(42)
+        val draws = List(1_000) { TelematicsSchedule.jittered(driving, 30_000L, random) }
+
+        assertThat(draws).allSatisfy { assertThat(it).isBetween(driving - 30_000L, driving + 30_000L) }
+        assertThat(draws.toSet().size).isGreaterThan(100)
     }
 
     // ------------------------------------------------------- the background heartbeat

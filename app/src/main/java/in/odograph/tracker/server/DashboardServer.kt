@@ -47,6 +47,10 @@ object DashboardServer {
     const val PORT = 8080
     private const val TAG = "OdographServer"
 
+    /** Temporary database copies the backup and restore routes write to the cache. */
+    private const val BACKUP_COPY = "odograph-backup.db"
+    private const val UPLOAD_COPY = "uploaded-backup.db"
+
     private var engine: ApplicationEngine? = null
     private var nsd: NsdManager? = null
     private var nsdListener: NsdManager.RegistrationListener? = null
@@ -55,6 +59,8 @@ object DashboardServer {
         if (engine != null) return
         val app = ctx.applicationContext
         val settings = Settings(app)
+        // Copies left by builds that never deleted them, or by a transfer cut off mid-way.
+        listOf(BACKUP_COPY, UPLOAD_COPY).forEach { runCatching { File(app.cacheDir, it).delete() } }
 
         engine = runCatching {
             embeddedServer(CIO, port = PORT) {
@@ -104,8 +110,14 @@ object DashboardServer {
                     // Lets the device report be pulled over the network instead of read off a
                     // car screen, which is the only practical way to get it from a box with no ADB.
                     get("/probe") {
+                        // Walks the map tile folder, which can hold thousands of files.
+                        val storage = withContext(Dispatchers.IO) {
+                            runCatching { `in`.odograph.tracker.probe.Footprint.collect(app) }
+                                .getOrElse { "--- storage ---\nunavailable: $it\n" }
+                        }
                         call.respondText(
                             `in`.odograph.tracker.probe.DeviceProbe.collect(app).asText() +
+                                "\n" + storage +
                                 "\n--- live ---\n" +
                                 `in`.odograph.tracker.record.TripRecorderService.state.value + "\n",
                             ContentType.Text.Plain
@@ -163,9 +175,11 @@ object DashboardServer {
                     }
                     get("/backup") {
                         if (settings.lanExportEnabled) {
-                            val tmp = File(app.cacheDir, "odograph-backup.db")
+                            val tmp = File(app.cacheDir, BACKUP_COPY)
                             OdographDb.snapshotTo(app, tmp)
-                            call.respondFile(tmp)
+                            // A whole second copy of the database otherwise sits in the cache
+                            // until the next backup overwrites it.
+                            try { call.respondFile(tmp) } finally { tmp.delete() }
                         } else {
                             call.respondText(
                                 "LAN export is off.\nTurn it on under SETUP → LAN DATA.\n",
@@ -193,9 +207,10 @@ object DashboardServer {
                             }
                             out.toByteArray()
                         }
-                            val tmp = File(app.cacheDir, "uploaded-backup.db")
+                            val tmp = File(app.cacheDir, UPLOAD_COPY)
                             tmp.writeBytes(body)
                             val result = runCatching { OdographDb.replaceWith(app, tmp) }
+                            tmp.delete()
                             `in`.odograph.tracker.record.TripRecorderService.resumeAfterRestore()
                             call.respondText(
                                 if (result.isSuccess) "restored"
@@ -341,8 +356,7 @@ object DashboardServer {
                             runCatching { `in`.odograph.tracker.core.TripRepair.thinAllTracks(dao) }
                         }
                         if (params["resend"] == "1") {
-                            settings.lastDocsTripId = 0
-                            settings.lastDocsChargeId = 0
+                            runCatching { OdographDb.get(app).dao().forgetDocsSent() }
                             settings.lastDocsBatteryId = 0
                             settings.lastDocsDay = 0
                         }

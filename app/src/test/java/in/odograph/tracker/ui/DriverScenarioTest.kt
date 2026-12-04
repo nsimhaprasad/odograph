@@ -49,13 +49,20 @@ class DriverScenarioTest {
             )
         }
 
+        // Each state twice: as a fresh box draws it, and with a learned speed curve, which puts
+        // the range on its dial — a taller block than the plain number, on every one of these windows.
         scenarios.forEach { scenario ->
-            state.value = scenario.live
-            compose.waitForIdle()
-            val root = compose.onRoot().fetchSemanticsNode()
-            val label = "$where / ${scenario.name}"
-            LayoutAssertions.assertNothingOverflows(root, label)
-            LayoutAssertions.assertNoTextIsSqueezedAway(root, label)
+            for ((live, how) in listOf(
+                scenario.live to "",
+                scenario.live.copy(speedCurve = MgFixtures.SPEED_CURVE) to " (dial)"
+            )) {
+                state.value = live
+                compose.waitForIdle()
+                val root = compose.onRoot().fetchSemanticsNode()
+                val label = "$where / ${scenario.name}$how"
+                LayoutAssertions.assertNothingOverflows(root, label)
+                LayoutAssertions.assertNoTextIsSqueezedAway(root, label)
+            }
         }
     }
 

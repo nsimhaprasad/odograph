@@ -1,8 +1,10 @@
 package `in`.odograph.tracker.record
 
 import `in`.odograph.tracker.core.BatteryMath
+import `in`.odograph.tracker.core.DriveTrace
 import `in`.odograph.tracker.core.RangeCalibration
 import `in`.odograph.tracker.core.RangeModel
+import `in`.odograph.tracker.core.SpeedRange
 import `in`.odograph.tracker.core.Telematics
 import `in`.odograph.tracker.data.OdographDao
 import io.windsor.telematics.ChargeStatus
@@ -20,6 +22,11 @@ import io.windsor.telematics.ChargeStatus
  * full sample, and between trips the figure was dropped and the car's own quote shown instead.
  * The range at this drive's rate is the one that is meant to move — it is how the driver sees the
  * hill they are on — and it stays exactly as volatile as it was.
+ *
+ * With a [SpeedRange.Curve] the two predictions answer for the speed being driven rather than for
+ * the last ten drives: the town figure while parked or in traffic, the cost at the speed held over
+ * the last ten minutes once the drive is out on the highway. The rolling figure stays as the
+ * answer for a box whose history is still too thin to have learned a curve.
  */
 object LiveRangeReadout {
 
@@ -42,21 +49,32 @@ object LiveRangeReadout {
         val rangeAtFullKm: Double?,
         /** Remaining range at the current charge, from the app's own estimate. Null before enough drives. */
         val smartRangeKm: Double?,
-        /** Remaining range at the lifetime average. */
-        val lifetimeRangeKm: Double?,
         /** Remaining range at this drive's own rate. Volatile on purpose. */
         val liveRangeKm: Double?,
         /** What this drive's energy has cost, billed as the closing trip will be. */
         val tripCostInr: Double?,
-        /** Lifetime energy across every instrumented drive, kW·h. */
-        val totalKwh: Double
+        /** A full pack in town, km, from the speed curve. Null until there is one. */
+        val townAtFullKm: Double? = null,
+        /** A full pack on the highway as this car is driven there, km. Null without highway history. */
+        val highwayAtFullKm: Double? = null,
+        /**
+         * The highway speed both predictions are quoted at, km/h; null when they are the town
+         * figure (parked, in traffic, or no curve yet).
+         */
+        val atSpeedKmh: Double? = null,
+        /** How far today's conditions move the range; 1 parked, early in a drive, or without a curve. */
+        val todayFactor: Double = 1.0,
+        /** This drive in stretches of about five kilometres; empty parked or without a curve. */
+        val stretches: List<SpeedRange.Stretch> = emptyList(),
+        /** This drive's charge, km by km; empty parked or without a curve. */
+        val trace: List<DriveTrace.Point> = emptyList()
     )
 
     /**
      * [tripId] is the open drive or [TripRecorderService.NO_TRIP]; the prediction does not need
      * one, only the drive-specific figures do. [energy] is what this drive has used so far,
      * [distanceM] how far it has gone, [soc] the charge level from the frame, [accuracy] the
-     * measured bias of the estimate.
+     * measured bias of the estimate, [curve] what the car has cost at each speed.
      */
     fun compute(
         dao: OdographDao,
@@ -66,9 +84,46 @@ object LiveRangeReadout {
         ch: ChargeStatus,
         capacityKwh: Double,
         accuracy: RangeCalibration.Accuracy?,
-        energy: Double?
+        energy: Double?,
+        curve: SpeedRange.Curve? = null
     ): Readout {
         val kmPerKwh = BatteryMath.kmPerKwh(energy, distanceM)
+
+        // "The total for this ride" is billed exactly like the closing trip will be — the same
+        // blended fill rate, so what the screen quotes is what shows up next week in the archive.
+        val tripCost = if (tripId >= 0) {
+            TripRecovery.driveCost(dao, energy, dao.tripById(tripId)?.startedAt ?: 0L)
+        } else null
+
+        // The same charge read at the rate of the drive happening right now. See RangeModel for
+        // why that one is allowed to move when the prediction above is not.
+        val liveRange = RangeModel.remainingKm(capacityKwh, soc, RangeModel.liveKwhPer100Km(energy, distanceM))
+
+        if (curve != null) {
+            // Town until the drive has shown it is out of town. Below the town line the cost is
+            // traffic and air conditioning, not speed, so a crawl and a clear run quote the same.
+            val frames = if (tripId >= 0) dao.batteryRangeFor(tripId) else emptyList()
+            val speed = if (tripId >= 0) SpeedRange.recentSpeedKmh(frames) else null
+            val atSpeed = speed?.takeIf { it >= SpeedRange.TOWN_MAX_KMH }
+            val cost = curve.kwhPer100KmAt(atSpeed ?: 0.0)
+            // What the history says, moved by what this drive says about today. The figures at full
+            // are left as the car usually is: they are for planning the next drive, not this one.
+            val stretches = SpeedRange.stretches(frames)
+            val today = SpeedRange.todayFactor(stretches, curve)
+            return Readout(
+                kmPerKwh = kmPerKwh,
+                rangeAtFullKm = BatteryMath.rangeAtFullKwh(capacityKwh, cost),
+                smartRangeKm = BatteryMath.rangeAtSocKwh(capacityKwh, soc, cost) * today,
+                liveRangeKm = liveRange,
+                tripCostInr = tripCost,
+                townAtFullKm = BatteryMath.rangeAtFullKwh(capacityKwh, curve.townKwhPer100Km),
+                highwayAtFullKm = curve.highwayKwhPer100Km?.let { BatteryMath.rangeAtFullKwh(capacityKwh, it) },
+                atSpeedKmh = atSpeed,
+                todayFactor = today,
+                stretches = stretches,
+                trace = DriveTrace.of(frames)
+            )
+        }
 
         // Newest first, as the window wants it. The drive in progress joins only once it is a
         // sample in its own right, and then weighted by its distance like any other.
@@ -93,27 +148,12 @@ object LiveRangeReadout {
         else Telematics.carRangeAtFullKm(ch)
         val smartRange = if (enough) BatteryMath.rangeAtSocKwh(capacityKwh, soc, rolling!!) else null
 
-        // "The total for this ride" is billed exactly like the closing trip will be — the same
-        // blended fill rate, so what the screen quotes is what shows up next week in the archive.
-        val tripCost = if (tripId >= 0) {
-            TripRecovery.driveCost(dao, energy, dao.tripById(tripId)?.startedAt ?: 0L)
-        } else null
-
-        // The same charge read two other ways: across every drive ever recorded, and across the
-        // one happening right now. See RangeModel for why those want opposite things.
-        val lifetimeEff = RangeModel.lifetimeKwhPer100Km(
-            dao.allTripEnergies().map { it.distanceM to it.energyKwh }
-        )
-        val liveEffNow = RangeModel.liveKwhPer100Km(energy, distanceM)
-
         return Readout(
             kmPerKwh = kmPerKwh,
             rangeAtFullKm = rangeAtFull,
             smartRangeKm = smartRange,
-            lifetimeRangeKm = RangeModel.remainingKm(capacityKwh, soc, lifetimeEff),
-            liveRangeKm = RangeModel.remainingKm(capacityKwh, soc, liveEffNow),
-            tripCostInr = tripCost,
-            totalKwh = dao.totalEnergyKwh()
+            liveRangeKm = liveRange,
+            tripCostInr = tripCost
         )
     }
 }

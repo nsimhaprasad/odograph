@@ -39,6 +39,21 @@ class ApiJsonTest {
         assertThat(json).contains("\"telematicsConnected\":true")
     }
 
+    /** The figures the range-by-speed screen shows, so they can be checked over the LAN. */
+    @Test
+    fun `live payload carries the range by speed and the plug`() {
+        val json = ApiJson.live(
+            TripRecorderService.LiveState(
+                batteryPluggedIn = true, townRangeAtFullKm = 367.0,
+                highwayRangeAtFullKm = 338.0, rangeAtSpeedKmh = 104.0
+            )
+        )
+        assertThat(json).contains("\"batteryPluggedIn\":true")
+        assertThat(json).contains("\"townRangeAtFullKm\":367")
+        assertThat(json).contains("\"highwayRangeAtFullKm\":338")
+        assertThat(json).contains("\"rangeAtSpeedKmh\":104")
+    }
+
     @Test
     fun `live payload emits nulls when nothing is instrumented yet`() {
         val json = ApiJson.live(TripRecorderService.LiveState())

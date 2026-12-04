@@ -90,9 +90,6 @@ class ScaleTest {
         assertThat(recent.size)
             .`as`("bounded regardless of how much history exists")
             .isLessThanOrEqualTo(50)
-        assertThat(db.dao().allTripEnergies().size)
-            .`as`("the whole history is still reachable when something genuinely needs it")
-            .isEqualTo(manyTrips)
     }
 
     @Test
