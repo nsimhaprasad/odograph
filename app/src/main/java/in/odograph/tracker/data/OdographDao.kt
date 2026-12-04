@@ -572,23 +572,6 @@ interface OdographDao {
     @Query("DELETE FROM places WHERE id = :id")
     fun deletePlace(id: Long)
 
-    /**
-     * Per-place charge totals for the locations section: how many sessions, and the kWh and cost
-     * they carried, grouped by the place the session charged at. The join resolves the label the
-     * driver gave the spot; fallback coordinates live… on the charge row's own lat/lon.
-     */
-    @Query(
-        """SELECT c.placeId AS placeId, p.label AS label, p.autoName AS autoName,
-                  COUNT(*) AS sessions, COALESCE(SUM(c.energyKwh), 0) AS kwh,
-                  COALESCE(SUM(c.costInr), 0) AS costInr
-           FROM charge_events c
-           LEFT JOIN places p ON p.id = c.placeId
-           WHERE c.placeId IS NOT NULL
-           GROUP BY c.placeId
-           ORDER BY kwh DESC"""
-    )
-    fun chargePlaceStats(): List<ChargePlaceStatsRow>
-
     /** Most repeated origin-to-destination pairs. Direction matters: the return leg is its own route. */
     @Query(
         """SELECT startPlaceId AS startId, endPlaceId AS endId, COUNT(*) AS drives,
@@ -977,14 +960,4 @@ data class RouteTripEff(
     val endId: Long,
     val distanceM: Double,
     val energyKwh: Double
-)
-
-/** One charge location's totals: sessions, kWh delivered to the battery, and its cost. */
-data class ChargePlaceStatsRow(
-    val placeId: Long,
-    val label: String?,
-    val autoName: String?,
-    val sessions: Int,
-    val kwh: Double,
-    val costInr: Double
 )
